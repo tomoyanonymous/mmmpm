@@ -1,0 +1,12 @@
+[package]
+name = "mmmpm-signer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mmmpm-common = { path = "../common" }
+anyhow = { workspace = true }
+ed25519-dalek = { workspace = true }
