@@ -1,0 +1,17 @@
+[package]
+name = "mmmpm-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mmmpm"
+path = "src/main.rs"
+
+[dependencies]
+mmmpm-common = { path = "../common" }
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
