@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 mmmpm-common = { path = "../common" }
 actix-web = { workspace = true }
-sqlx = { workspace = true }
+sea-orm = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

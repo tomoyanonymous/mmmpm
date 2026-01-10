@@ -13,9 +13,9 @@ echo "Waiting for services to be ready..."
 sleep 5
 
 # Run migrations if needed
-if command -v sqlx &> /dev/null; then
+if command -v sea-orm-cli &> /dev/null; then
     echo "Running database migrations..."
-    DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry" sqlx migrate run
+    DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry" sea-orm-cli migrate up
 fi
 
 echo "Development services are ready!"
