@@ -1,0 +1,404 @@
+# Development Guide
+
+## Tech Stack (MVP)
+
+### Server
+- Rust stable
+- Actix-web
+- SQLx + PostgreSQL
+- Object storage: S3-compatible (MinIO in dev)
+- Auth: Session for UI later; for MVP, API uses signed payloads + optional bearer token for write ops.
+
+### Client
+- Rust CLI (clap)
+- Fetch metadata via HTTP
+- Verify signatures offline
+- Download blobs and verify digests
+
+### Crypto / Encoding
+- Signatures: Ed25519
+- Digests: SHA-256
+- Payload encoding: JSON for MVP (optionally CBOR later)
+- Canonicalization: use deterministic serialization (e.g., `serde_json::to_vec` with stable ordering policy OR define a canonical JSON scheme). Prefer CBOR for canonicality if easy.
+
+
+## Prerequisites
+
+### Required
+- **Rust**: 1.70 or later
+  - Install via [rustup](https://rustup.rs/)
+  - `rustup update` to keep up-to-date
+
+- **Docker & Docker Compose**: For running PostgreSQL and MinIO locally
+  - Docker Desktop or Docker Engine v20.10+
+  - Docker Compose v1.29.0+ (includes `--wait` flag support)
+
+- **PostgreSQL CLI tools** (optional, for manual DB queries)
+  - macOS: `brew install postgresql`
+  - Ubuntu/Debian: `apt install postgresql-client`
+
+### Optional
+- **sea-orm-cli**: For managing database migrations
+  - `cargo install sea-orm-cli`
+  - Required for running migrations manually; automated by `dev.sh`
+
+## Project Structure
+
+```
+crates/
+├── common/          # Shared types, crypto utilities, serialization
+├── server/          # Actix-web registry server
+├── client/          # CLI client for package management
+└── signer/          # Local signing helper (device keys, keychain)
+
+docs/
+├── spec/            # Protocol and data format specifications
+├── adr/             # Architecture Decision Records
+└── ops/             # Deployment and operations documentation
+
+migrations/          # SQLx database migrations
+scripts/
+├── dev.sh           # Setup development environment
+├── fmt.sh           # Format code
+├── lint.sh          # Lint code
+└── seed_dev_data.sh # Populate development data
+```
+
+## Quick Start
+
+### 1. Initialize Development Environment
+
+```bash
+# Clone the repository
+git clone https://github.com/tomoyanonymous/mmmpm.git
+cd mmmpm
+
+# Run setup script to start services
+./scripts/dev.sh
+```
+
+This script:
+- Starts PostgreSQL and MinIO containers
+- Waits for services to be healthy
+- Runs database migrations automatically
+- Displays connection information
+
+**Services started:**
+- **PostgreSQL**: `postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry`
+- **MinIO Console**: http://localhost:9001 (credentials: `mmmpm` / `mmmpm_dev_password`)
+- **MinIO API**: http://localhost:9000
+
+### 2. Running the Server
+
+```bash
+# Build and run the server
+cargo run -p mmmpm-server
+
+# Or with release optimizations
+cargo run --release -p mmmpm-server
+```
+
+### 3. Running the Client
+
+```bash
+# Show help
+cargo run -p mmmpm-client -- --help
+
+# Example: install a package
+cargo run -p mmmpm-client -- install <package-name>
+```
+
+## Development Workflow
+
+### Code Quality
+
+**Format code** (required before commit):
+```bash
+./scripts/fmt.sh
+# or manually
+cargo fmt --all
+```
+
+**Check for warnings**:
+```bash
+./scripts/lint.sh
+# or manually
+cargo clippy --all-targets --all-features
+```
+
+### Building
+
+```bash
+# Build all crates
+cargo build
+
+# Build specific crate
+cargo build -p mmmpm-server
+cargo build -p mmmpm-client
+
+# Build with optimizations
+cargo build --release
+```
+
+### Testing
+
+```bash
+# Run all tests
+cargo test
+
+# Run tests for specific crate
+cargo test -p mmmpm-common
+
+# Run with output
+cargo test -- --nocapture
+```
+
+### Database Migrations
+
+Migrations are located in `migrations/` directory.
+
+#### Setting up migrations for the first time
+
+Before creating and running migrations, initialize the SeaORM migration project:
+
+```bash
+# Navigate to the project root
+cd /path/to/mmmpm
+
+# Install sea-orm-cli if not already installed
+cargo install sea-orm-cli
+
+# Initialize migration setup
+sea-orm-cli migrate init
+```
+
+This creates the necessary structure under `migrations/` for managing database migrations.
+
+#### Running migrations
+
+```bash
+export DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
+
+# Run all pending migrations
+sea-orm-cli migrate up
+
+# Specify a custom migration directory if needed
+sea-orm-cli migrate up --migration-dir ./migrations
+```
+
+#### Creating a new migration
+
+```bash
+sea-orm-cli migrate generate <migration_name>
+
+# Example:
+sea-orm-cli migrate generate create_packages_table
+```
+
+This creates a new migration file in `migrations/src/` with a timestamp prefix.
+
+#### Checking migration status
+
+```bash
+export DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
+sea-orm-cli migrate status
+```
+
+## Development Utilities
+
+### Seeding Development Data
+
+```bash
+./scripts/seed_dev_data.sh
+```
+
+Populates the database with sample packages and labels for testing.
+
+### Managing Docker Services
+
+```bash
+# View running containers
+docker compose -f docker/compose.yml ps
+
+# View logs
+docker compose -f docker/compose.yml logs postgres
+docker compose -f docker/compose.yml logs minio
+
+# Stop all services
+docker compose -f docker/compose.yml down
+
+# Stop and remove volumes (careful!)
+docker compose -f docker/compose.yml down -v
+
+# Restart services
+docker compose -f docker/compose.yml restart
+```
+
+### Accessing PostgreSQL
+
+```bash
+# Connect with psql
+psql -h localhost -U mmmpm -d mmmpm_registry
+# Password: mmmpm_dev_password
+
+# Query examples
+SELECT * FROM packages;
+SELECT * FROM releases;
+SELECT * FROM labels;
+```
+
+### Accessing MinIO
+
+**Console UI**: http://localhost:9001
+- Login with credentials: `mmmpm` / `mmmpm_dev_password`
+- View and manage buckets
+
+**CLI** (if installed):
+```bash
+# Configure mc alias
+mc alias set minio http://localhost:9000 mmmpm mmmpm_dev_password
+
+# List buckets
+mc ls minio/
+
+# View bucket contents
+mc ls minio/bucket-name
+```
+
+## Troubleshooting
+
+### Services won't start
+```bash
+# Check Docker is running
+docker ps
+
+# Check for port conflicts
+lsof -i :5432  # PostgreSQL
+lsof -i :9000  # MinIO API
+lsof -i :9001  # MinIO Console
+
+# Clean up and restart
+docker compose -f docker/compose.yml down -v
+./scripts/dev.sh
+```
+
+### Database connection issues
+```bash
+# Verify PostgreSQL is running
+docker compose -f docker/compose.yml ps postgres
+
+# Check logs
+docker compose -f docker/compose.yml logs postgres
+
+# Manual connection test
+psql -h localhost -U mmmpm -d mmmpm_registry
+```
+
+### Migration failures
+```bash
+# View migration status
+sea-orm-cli migrate status
+
+# Check database structure
+psql -h localhost -U mmmpm -d mmmpm_registry -c "\dt"
+```
+
+### Cargo build issues
+```bash
+# Clean build artifacts
+cargo clean
+
+# Update dependencies
+cargo update
+
+# Check for incompatibilities
+cargo check
+```
+
+## Crate Overview
+
+### `common` (mmmpm-common)
+Shared utilities used by server, client, and signer:
+- **crypto**: Ed25519 signing/verification, SHA2 hashing
+- **types**: Core domain types (Package, Release, Label, etc.)
+- **serialization**: Serde configurations for consistent JSON encoding
+
+### `server` (mmmpm-server)
+Registry server providing HTTP API for package management:
+- Built with Actix-web
+- PostgreSQL backend with SQLx
+- S3-compatible object storage (MinIO/AWS S3)
+- API endpoints for package operations, releases, and label management
+
+### `client` (mmmpm-client)
+CLI tool for interacting with the registry:
+- Install packages from registry
+- Verify package signatures
+- Manage local package cache
+- Upload and publish packages (with signing)
+
+### `signer` (mmmpm-signer)
+Optional module for local key management:
+- Device key generation and storage
+- Signature operations
+- Keychain integration (platform-specific)
+
+## Code Style and Best Practices
+
+Follow the guidelines in [AGENTS.md](../AGENTS.md):
+
+- **Use iterators**: Prefer `.map()`, `.filter()` over loops
+- **Avoid mutations**: Minimize mutable variables
+- **Code formatting**: Run `cargo fmt` before commits
+- **Warnings**: Fix with `cargo clippy`
+- **Documentation**: Write `///` comments for public APIs, `//!` at file tops
+- **Comments**: Use English; keep brief when code is self-explanatory
+- **Assertions**: Use `debug_assert!` for debugging, `assert!` for invariants
+
+## IDE Setup
+
+### VS Code
+Recommended extensions:
+- [Rust Analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- [Even Better TOML](https://marketplace.visualstudio.com/items?itemName=tamasfe.even-better-toml)
+- [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb) (debugging)
+
+## Useful Commands Reference
+
+```bash
+# Development setup
+./scripts/dev.sh              # Start services and run migrations
+
+# Building and testing
+cargo build                   # Debug build
+cargo build --release        # Release build
+cargo test                   # Run all tests
+cargo check                  # Quick syntax check
+
+# Code quality
+cargo fmt --all              # Format code
+cargo clippy --all          # Lint checks
+./scripts/lint.sh            # Run linter
+
+# Running
+cargo run -p mmmpm-server   # Start server
+cargo run -p mmmpm-client -- --help  # Client help
+
+# Database
+sea-orm-cli migrate up       # Run migrations
+sea-orm-cli migrate generate <name>  # Create migration
+
+# Docker
+docker compose -f docker/compose.yml up -d --wait
+docker compose -f docker/compose.yml down
+docker compose -f docker/compose.yml logs -f
+```
+
+## Additional Resources
+
+- [Architecture Decisions](../docs/adr/) - Design decisions and rationale
+- [Protocol Specification](../docs/spec/) - Data formats and API contracts
+- [Operations Guide](../docs/ops/) - Deployment and production setup
+- [Rust Book](https://doc.rust-lang.org/book/) - Rust language fundamentals
+- [Actix-web Docs](https://actix.rs/) - Web framework documentation
+- [SeaORM Docs](https://www.sea-ql.org/SeaORM/) - ORM documentation

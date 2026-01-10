@@ -5,12 +5,14 @@ set -e
 echo "Starting development services..."
 cd "$(dirname "$0")/.."
 
-# Start docker services
-docker compose -f docker/compose.yml up -d
+# Start docker services and wait for them to be healthy
+docker compose -f docker/compose.yml up -d --wait
 
-# Wait for services to be healthy
-echo "Waiting for services to be ready..."
-sleep 5
+# Wait for PostgreSQL to be ready
+echo "Waiting for PostgreSQL to be ready..."
+while ! docker compose -f docker/compose.yml exec -T postgres pg_isready -h localhost -p 5432 &>/dev/null; do
+    sleep 1
+done
 
 # Run migrations if needed
 if command -v sea-orm-cli &> /dev/null; then
