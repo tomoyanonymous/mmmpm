@@ -1,6 +1,9 @@
 //! mmmpm CLI client
 
+mod init;
+
 use clap::{Parser, Subcommand};
+use init::handle_init;
 
 #[derive(Parser)]
 #[command(name = "mmmpm")]
@@ -78,41 +81,44 @@ fn main() {
 
     match cli.command {
         Commands::Init { name } => {
-            println!("Initializing package: {}", name);
+            if let Err(e) = handle_init(&name) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
         }
         Commands::Install {
             work_ref,
             version,
             registry,
         } => {
-            println!("Installing work: {}", work_ref);
+            println!("Installing work: {work_ref}");
             if let Some(ver) = version {
-                println!("  Version: {}", ver);
+                println!("  Version: {ver}");
             }
             if let Some(reg) = registry {
-                println!("  Registry: {}", reg);
+                println!("  Registry: {reg}");
             }
         }
         Commands::Verify { digest } => {
-            println!("Verifying digest: {}", digest);
+            println!("Verifying digest: {digest}");
         }
         Commands::Label { command } => match command {
             LabelCommands::Add {
                 label_pubkey,
                 registry,
             } => {
-                println!("Adding label: {}", label_pubkey);
+                println!("Adding label: {label_pubkey}");
                 if let Some(reg) = registry {
-                    println!("  Registry: {}", reg);
+                    println!("  Registry: {reg}");
                 }
             }
             LabelCommands::List => {
                 println!("Listing trusted labels");
             }
             LabelCommands::Fetch { label_pubkey, at } => {
-                println!("Fetching label: {}", label_pubkey);
+                println!("Fetching label: {label_pubkey}");
                 if let Some(state) = at {
-                    println!("  At state: {}", state);
+                    println!("  At state: {state}");
                 }
             }
             LabelCommands::Install {
@@ -120,9 +126,9 @@ fn main() {
                 release,
                 latest,
             } => {
-                println!("Installing from label: {}", label_pubkey);
+                println!("Installing from label: {label_pubkey}");
                 if let Some(rel) = release {
-                    println!("  Release: {}", rel);
+                    println!("  Release: {rel}");
                 }
                 if latest {
                     println!("  Using latest release");

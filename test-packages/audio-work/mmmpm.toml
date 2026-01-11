@@ -1,0 +1,5 @@
+name = "audio-work"
+version = "0.1.0"
+author = "松浦 知也 Matsuura Tomoya <me@matsuuratomoya.com>"
+license = "MIT"
+type = "library"
