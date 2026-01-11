@@ -22,6 +22,40 @@ cargo install --path ./crates/client
 mmmpm config set registry https://registry.mimium.org
 ```
 
+### Initialize a package
+Create a new mmmpm package in the current directory:
+
+```bash
+mmmpm init <package-name>
+```
+
+This generates a `mmmpm.toml` manifest file with:
+- **name**: Package identifier (lowercase letters, numbers, hyphens, underscores only)
+- **version**: Semantic version (defaults to 0.1.0)
+- **author**: Your name (auto-detected from git config or saved config)
+- **author_email**: Your email (optional)
+- **license**: License identifier (defaults to MIT)
+- **type**: Package type - `library` (reusable) or `work` (standalone composition)
+- **dependencies**: Package dependencies with semantic version constraints
+
+Example generated `mmmpm.toml`:
+```toml
+name = "my-synth"
+version = "0.1.0"
+author = "Your Name"
+author_email = "you@example.com"
+license = "MIT"
+type = "library"
+
+[dependencies]
+# Add dependencies here: package-name = "^1.0"
+```
+
+**Author resolution** (in order):
+1. Saved config in `~/.mmmpm/config`
+2. Git config (`user.name` and `user.email`)
+3. Interactive prompt (saved to config for future use)
+
 ### Install a package
 ```bash
 mmmpm install <work-name>
