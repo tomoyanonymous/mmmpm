@@ -1,7 +1,9 @@
 //! mmmpm CLI client
 
+mod add;
 mod init;
 
+use add::handle_add;
 use clap::{Parser, Subcommand};
 use init::handle_init;
 
@@ -19,6 +21,14 @@ enum Commands {
     Init {
         /// Package name
         name: String,
+    },
+    /// Add a dependency to the package
+    Add {
+        /// Package name to add
+        package_name: String,
+        /// Version requirement (e.g., "^1.0.0", ">=2.0")
+        #[arg(value_name = "SEMVER_REQ")]
+        semver: Option<String>,
     },
     /// Install a package
     Install {
@@ -76,7 +86,8 @@ enum LabelCommands {
     },
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
@@ -86,39 +97,48 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::Add {
+            package_name,
+            semver,
+        } => {
+            if let Err(e) = handle_add(&package_name, semver.as_deref()).await {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
         Commands::Install {
             work_ref,
             version,
             registry,
         } => {
-            println!("Installing work: {work_ref}");
+            println!("Installing work: {}", work_ref);
             if let Some(ver) = version {
-                println!("  Version: {ver}");
+                println!("  Version: {}", ver);
             }
             if let Some(reg) = registry {
-                println!("  Registry: {reg}");
+                println!("  Registry: {}", reg);
             }
         }
         Commands::Verify { digest } => {
-            println!("Verifying digest: {digest}");
+            println!("Verifying digest: {}", digest);
         }
         Commands::Label { command } => match command {
             LabelCommands::Add {
                 label_pubkey,
                 registry,
             } => {
-                println!("Adding label: {label_pubkey}");
+                println!("Adding label: {}", label_pubkey);
                 if let Some(reg) = registry {
-                    println!("  Registry: {reg}");
+                    println!("  Registry: {}", reg);
                 }
             }
             LabelCommands::List => {
                 println!("Listing trusted labels");
             }
             LabelCommands::Fetch { label_pubkey, at } => {
-                println!("Fetching label: {label_pubkey}");
+                println!("Fetching label: {}", label_pubkey);
                 if let Some(state) = at {
-                    println!("  At state: {state}");
+                    println!("  At state: {}", state);
                 }
             }
             LabelCommands::Install {
@@ -126,9 +146,9 @@ fn main() {
                 release,
                 latest,
             } => {
-                println!("Installing from label: {label_pubkey}");
+                println!("Installing from label: {}", label_pubkey);
                 if let Some(rel) = release {
-                    println!("  Release: {rel}");
+                    println!("  Release: {}", rel);
                 }
                 if latest {
                     println!("  Using latest release");

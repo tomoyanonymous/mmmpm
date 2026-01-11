@@ -181,3 +181,30 @@ impl Default for PackageManifest {
         }
     }
 }
+
+/// Version info from registry
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionInfo {
+    pub version: SemVer,
+    pub checksum: String,
+    pub yanked: bool,
+}
+
+/// Registry response for available versions
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionsResponse {
+    pub versions: Vec<VersionInfo>,
+}
+
+/// Lock file entry for resolved dependencies
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockEntry {
+    pub version: SemVer,
+    pub checksum: String,
+}
+
+/// Package lock file (mmmpm.lock)
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PackageLock {
+    pub dependencies: BTreeMap<String, LockEntry>,
+}

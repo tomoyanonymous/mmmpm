@@ -56,6 +56,28 @@ type = "library"
 2. Git config (`user.name` and `user.email`)
 3. Interactive prompt (saved to config for future use)
 
+### Add a dependency
+Add a package from the registry to your project dependencies:
+
+```bash
+mmmpm add <package-name>
+mmmpm add <package-name> "^1.0.0"  # with specific version requirement
+```
+
+This command:
+1. Fetches available versions from the registry (`/packages/<name>/versions`)
+2. Resolves the best matching version (latest by default, or matching the requirement)
+3. Downloads the package to `~/.mmmpm/caches/`
+4. Updates `mmmpm.toml` with the new dependency and version requirement
+5. Updates `mmmpm.lock` with the resolved version and checksum
+6. Creates a symlink in `mmmpm_packages/` pointing to the cached package
+
+Version requirements follow common semver patterns:
+- `^1.2.3` - Caret: compatible with version (≥1.2.3, <2.0.0)
+- `>=2.0.0` - Greater than or equal
+- `~1.2.3` - Tilde: compatible with minor version (≥1.2.3, <1.3.0)
+- `1.2.3` - Default to caret (^1.2.3)
+
 ### Install a package
 ```bash
 mmmpm install <work-name>
