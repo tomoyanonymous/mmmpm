@@ -9,6 +9,7 @@ use base64::{alphabet, Engine};
 use ed25519_dalek::{Signer, SigningKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::marker::PhantomData;
 use thiserror::Error;
 
 /// Data that is signed as JSON
@@ -74,7 +75,7 @@ impl Envelope {
     }
 
     /// Decode the bytes of the payload and the signatures.
-    pub fn open<P: Payload>(&self) -> Result<OpenedEnvelope, EnvelopeError> {
+    pub fn open<P: Payload>(&self) -> Result<OpenedEnvelope<P>, EnvelopeError> {
         if self.payload_type != P::TYPE {
             return Err(EnvelopeError::PayloadType {
                 expected: P::TYPE,
@@ -90,19 +91,31 @@ impl Envelope {
                 .iter()
                 .map(|signature| decode_base64(&signature.sig))
                 .collect::<Result<_, _>>()?,
+            payload_type: PhantomData,
         })
     }
 }
 
 /// Decoded envelope whose signatures are not verified yet
+///
+/// It can only be read as the type with which it was opened, because the signatures cover that type:
+///
+/// ```compile_fail,E0308
+/// use mmmpm_common::dsse::{Envelope, EnvelopeError, Payload};
+///
+/// fn confuse<A: Payload, B: Payload>(envelope: &Envelope) -> Result<B, EnvelopeError> {
+///     envelope.open::<A>()?.verify(&[])
+/// }
+/// ```
 #[derive(Debug)]
-pub struct OpenedEnvelope {
+pub struct OpenedEnvelope<P> {
     payload: Vec<u8>,
     message: Vec<u8>,
     signatures: Vec<Vec<u8>>,
+    payload_type: PhantomData<P>,
 }
 
-impl OpenedEnvelope {
+impl<P: Payload> OpenedEnvelope<P> {
     /// Digest that identifies the payload, independent of its signatures.
     pub fn digest(&self) -> Digest {
         Digest::of(&self.payload)
@@ -117,7 +130,7 @@ impl OpenedEnvelope {
     }
 
     /// Read the payload after checking that one of `keys` signed it.
-    pub fn verify<P: Payload>(&self, keys: &[PublicKey]) -> Result<P, EnvelopeError> {
+    pub fn verify(&self, keys: &[PublicKey]) -> Result<P, EnvelopeError> {
         if self.is_signed_by(keys) {
             self.parse_unverified()
         } else {
@@ -126,7 +139,7 @@ impl OpenedEnvelope {
     }
 
     /// Read the payload without a check, for payloads that contain the key that signed them.
-    pub(crate) fn parse_unverified<P: Payload>(&self) -> Result<P, EnvelopeError> {
+    pub(crate) fn parse_unverified(&self) -> Result<P, EnvelopeError> {
         serde_json::from_slice(&self.payload).map_err(EnvelopeError::Parse)
     }
 }
@@ -203,10 +216,10 @@ mod tests {
             .unwrap();
         [1, 2].iter().for_each(|seed| {
             let accepted = [PublicKey::from(&key(*seed))];
-            assert_eq!(opened.verify::<Note>(&accepted).unwrap(), note());
+            assert_eq!(opened.verify(&accepted).unwrap(), note());
         });
         assert!(matches!(
-            opened.verify::<Note>(&[PublicKey::from(&key(3))]),
+            opened.verify(&[PublicKey::from(&key(3))]),
             Err(EnvelopeError::NotSigned)
         ));
         assert!(!opened.is_signed_by(&[]));

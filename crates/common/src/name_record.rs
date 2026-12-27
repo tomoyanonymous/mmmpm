@@ -3,7 +3,7 @@
 //! The owner of a name is a chain of signed records. See ADR-0005.
 
 use crate::crypto::{Digest, PublicKey};
-use crate::dsse::{Envelope, EnvelopeError, Payload};
+use crate::dsse::{Envelope, EnvelopeError, OpenedEnvelope, Payload};
 use crate::name::{validate_package_name, PackageNameError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -102,20 +102,28 @@ impl NameHistory {
         if envelopes.is_empty() {
             return Err(NameRecordError::Empty(name.to_string()));
         }
-        let records = envelopes.iter().enumerate().try_fold(
-            Vec::new(),
-            |records: Vec<(Digest, NameRecord)>, (index, envelope)| {
-                let next =
-                    verify_record(registry, name, records.last(), envelope).map_err(|source| {
-                        NameRecordError::Record {
-                            index,
-                            name: name.to_string(),
-                            source,
-                        }
-                    })?;
-                Ok::<_, NameRecordError>(records.into_iter().chain([next]).collect())
-            },
-        )?;
+        let invalid = |index: usize, source: InvalidRecord| NameRecordError::Record {
+            index,
+            name: name.to_string(),
+            source,
+        };
+        let signed = envelopes
+            .iter()
+            .enumerate()
+            .map(|(index, envelope)| {
+                SignedRecord::read(envelope).map_err(|source| invalid(index, source))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        signed.iter().enumerate().try_for_each(|(index, current)| {
+            let previous = index.checked_sub(1).map(|index| &signed[index]);
+            current
+                .check(registry, name, previous)
+                .map_err(|source| invalid(index, source))
+        })?;
+        let records = signed
+            .into_iter()
+            .map(|signed| (signed.digest, signed.record))
+            .collect();
         Ok(Self {
             name: name.to_string(),
             records,
@@ -156,33 +164,52 @@ impl NameHistory {
     }
 }
 
-fn verify_record(
-    registry: &str,
-    name: &str,
-    previous: Option<&(Digest, NameRecord)>,
-    envelope: &Envelope,
-) -> Result<(Digest, NameRecord), InvalidRecord> {
-    let opened = envelope.open::<NameRecord>()?;
-    // The record itself names the keys that have to sign it, so it is read first.
-    let record: NameRecord = opened.parse_unverified()?;
-    if !opened.is_signed_by(&record.keys) {
-        return Err(InvalidRecord::NotSignedByNewKey);
+/// Record that is not verified yet, with the envelope from which it was read
+struct SignedRecord {
+    digest: Digest,
+    record: NameRecord,
+    envelope: OpenedEnvelope<NameRecord>,
+}
+
+impl SignedRecord {
+    fn read(envelope: &Envelope) -> Result<Self, InvalidRecord> {
+        let envelope = envelope.open::<NameRecord>()?;
+        Ok(Self {
+            digest: envelope.digest(),
+            // The record itself names the keys that have to sign it, so it is read first.
+            record: envelope.parse_unverified()?,
+            envelope,
+        })
     }
-    if record.registry != registry || record.name != name {
-        return Err(InvalidRecord::OtherName {
-            name: record.name,
-            registry: record.registry,
-        });
-    }
-    if record.previous != previous.map(|(digest, _)| *digest) {
-        return Err(InvalidRecord::BrokenChain);
-    }
-    match previous {
-        None if record.reset => Err(InvalidRecord::ResetWithoutOwner),
-        Some((_, owner)) if !record.reset && !opened.is_signed_by(&owner.keys) => {
-            Err(InvalidRecord::NotSignedByPreviousKey)
+
+    fn check(
+        &self,
+        registry: &str,
+        name: &str,
+        previous: Option<&Self>,
+    ) -> Result<(), InvalidRecord> {
+        let record = &self.record;
+        if !self.envelope.is_signed_by(&record.keys) {
+            return Err(InvalidRecord::NotSignedByNewKey);
         }
-        _ => Ok((opened.digest(), record)),
+        if record.registry != registry || record.name != name {
+            return Err(InvalidRecord::OtherName {
+                name: record.name.clone(),
+                registry: record.registry.clone(),
+            });
+        }
+        if record.previous != previous.map(|previous| previous.digest) {
+            return Err(InvalidRecord::BrokenChain);
+        }
+        match previous {
+            None if record.reset => Err(InvalidRecord::ResetWithoutOwner),
+            Some(previous)
+                if !record.reset && !self.envelope.is_signed_by(&previous.record.keys) =>
+            {
+                Err(InvalidRecord::NotSignedByPreviousKey)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
