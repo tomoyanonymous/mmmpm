@@ -7,9 +7,10 @@ use mmmpm_common::crypto::PublicKey;
 use ssh_key::private::KeypairData;
 use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, LineEnding, PrivateKey};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 use thiserror::Error;
 
 /// Failure to create or read a key file
@@ -106,22 +107,27 @@ fn signing_key(path: &Path, key: &PrivateKey) -> Result<SigningKey, KeyStoreErro
     .ok_or_else(|| KeyStoreError::NotEd25519(path.to_path_buf()))
 }
 
-/// Write a file that must not exist yet. On Unix, only the user can read it.
+/// Write a file that must not exist yet. It appears only when its content is complete.
+///
+/// On Unix, only the user can read it.
 fn write_new(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut directory = DirBuilder::new();
-    let mut file = OpenOptions::new();
-    file.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        directory.mode(0o700);
-        file.mode(0o600);
-    }
-    path.parent()
-        .map_or(Ok(()), |parent| directory.recursive(true).create(parent))?;
-    let mut file = file.open(path)?;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    create_directory(directory)?;
+    let mut file = NamedTempFile::new_in(directory)?;
     file.write_all(content)?;
-    file.sync_all()
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn create_directory(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)
 }
 
 #[cfg(test)]
@@ -165,6 +171,8 @@ mod tests {
         let created = create(&path, None).unwrap();
         assert!(matches!(create(&path, None), Err(KeyStoreError::Exists(_))));
         assert_eq!(public_key(&path).unwrap(), created);
+        // No temporary file is left behind.
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

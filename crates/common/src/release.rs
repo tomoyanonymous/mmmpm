@@ -90,6 +90,10 @@ pub enum ReleaseError {
     DependencyName(#[from] PackageNameError),
     #[error("The release depends more than once on the mimium module '{0}'")]
     DuplicateDependency(String),
+    #[error(
+        "The release depends on '{0}', which has the same mimium module as the release itself"
+    )]
+    OwnModule(String),
     #[error("The release has {0} package archives instead of one")]
     PackageArchives(usize),
 }
@@ -126,7 +130,7 @@ impl VerifiedRelease {
                     record: claimed.name_record,
                 })?;
         let release = opened.verify(keys)?;
-        check_dependencies(&release.dependencies)?;
+        check_dependencies(&release)?;
         let package = package_archive(&release.artifacts)?;
         Ok(Self {
             digest: opened.digest(),
@@ -150,11 +154,19 @@ impl VerifiedRelease {
     }
 }
 
-fn check_dependencies(dependencies: &[ReleaseDependency]) -> Result<(), ReleaseError> {
-    let modules = dependencies
+fn check_dependencies(release: &Release) -> Result<(), ReleaseError> {
+    let own_module = module_name(&release.name);
+    let modules = release
+        .dependencies
         .iter()
         .map(|dependency| {
-            validate_package_name(&dependency.name).map(|()| module_name(&dependency.name))
+            validate_package_name(&dependency.name)?;
+            let module = module_name(&dependency.name);
+            if module == own_module {
+                Err(ReleaseError::OwnModule(dependency.name.clone()))
+            } else {
+                Ok(module)
+            }
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut seen = BTreeSet::new();
@@ -308,6 +320,16 @@ mod tests {
             verify(&same_module, 1, &history),
             Err(ReleaseError::DuplicateDependency(module)) if module == "my_reverb"
         ));
+        ["my-synth", "my_synth"].iter().for_each(|name| {
+            let own_module = Release {
+                dependencies: vec![dependency(name)],
+                ..valid.clone()
+            };
+            assert!(matches!(
+                verify(&own_module, 1, &history),
+                Err(ReleaseError::OwnModule(found)) if found == *name
+            ));
+        });
         [0, 2].iter().for_each(|count| {
             let release = Release {
                 artifacts: vec![artifact(ArtifactKind::Package); *count],
