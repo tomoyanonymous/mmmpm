@@ -1610,7 +1610,9 @@ dependencies = [
 name = "mmmpm-common"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ed25519-dalek",
+ "hex",
  "semver",
  "serde",
  "serde_json",
