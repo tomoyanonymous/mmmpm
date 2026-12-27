@@ -34,22 +34,25 @@ pub enum InstallError {
 pub fn install_project(project_root: &Path) -> Result<Resolution, InstallError> {
     let manifest = read_manifest(project_root)?;
     let resolution = resolve(project_root, &manifest)?;
-    link_packages(project_root, &resolution)?;
-    write_lock(project_root, &resolution)?;
+    install_resolution(project_root, &resolution)?;
     Ok(resolution)
+}
+
+/// Write the lock file and `mmmpm_packages/` for packages that are already resolved.
+pub fn install_resolution(
+    project_root: &Path,
+    resolution: &Resolution,
+) -> Result<(), InstallError> {
+    link_packages(project_root, resolution)?;
+    write_lock(project_root, resolution)
 }
 
 /// Handle the install command
 pub fn handle_install() -> Result<(), InstallError> {
     let resolution = install_project(&find_project_root()?)?;
-    resolution.values().for_each(|p| {
-        println!(
-            "{} {} ({})",
-            p.manifest.name,
-            p.manifest.version,
-            p.root.display()
-        )
-    });
+    resolution
+        .values()
+        .for_each(|p| println!("{} {} ({})", p.manifest.name, p.manifest.version, p.source));
     println!("Installed {} package(s)", resolution.len());
     Ok(())
 }

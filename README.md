@@ -51,6 +51,8 @@ type = "library"
 [dependencies]
 # Package in a local directory
 my-filter = { path = "../my-filter" }
+# Package in a git repository
+my-reverb = { git = "https://github.com/someone/my-reverb", tag = "v1.0.0" }
 # Package in a registry (not supported yet)
 # other-package = "^1.0"
 ```
@@ -67,7 +69,16 @@ Add a package in a local directory:
 mmmpm add my-synth --path ../my-synth
 ```
 
-This adds the package to `mmmpm.toml` and installs it. Adding a package from a registry (`mmmpm add <package-name> "^1.0"`) is not implemented yet.
+Add the package at the root of a git repository, by tag or by full commit hash:
+
+```bash
+mmmpm add my-reverb --git https://github.com/someone/my-reverb --tag v1.0.0
+mmmpm add my-reverb --git https://github.com/someone/my-reverb --rev <commit hash>
+```
+
+Both add the package to `mmmpm.toml` and install it. mmmpm runs your `git`, so private repositories work with the credentials that git already uses. Submodules are not downloaded.
+
+Adding a package from a registry (`mmmpm add <package-name> "^1.0"`) is not implemented yet.
 
 ### Install the dependencies
 ```bash
@@ -78,6 +89,10 @@ This command:
 1. Resolves direct and transitive dependencies. Each package name resolves to one package; different sources for one name are an error.
 2. Links the entry file of each package into `mmmpm_packages/`. Do not commit this directory.
 3. Writes the resolved packages to `mmmpm.lock`
+
+`mmmpm.lock` records the commit of each git package. Commit this file, so that everyone gets the same code even if a tag is moved later. To follow a moved tag, delete `mmmpm.lock` and install again.
+
+Git packages are downloaded once, into `~/.mmmpm/cache`. Set `MMMPM_CACHE_DIR` to use another directory.
 
 ### Play a project
 ```bash
@@ -119,7 +134,7 @@ We welcome contributions! See [Development Guide](./Development.md) for environm
 
 ## Roadmap
 
-The client comes first: local dependencies and `mmmpm play` (done), then git dependencies, then the registry milestones below.
+The client comes first: local dependencies, `mmmpm play` and git dependencies (done), then the registry milestones below.
 
 - M0 (scaffolding): workspace compiles; docker-compose for postgres + minio; basic server health endpoint
 - M1 (read-only registry): read endpoints for works/releases/labels/label-states/label-releases; store & query in postgres

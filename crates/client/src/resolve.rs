@@ -3,13 +3,15 @@
 //! mimium prefixes the functions of a module with the module name only, so two copies of a package
 //! cannot be loaded together. Every package name therefore resolves to exactly one package.
 
-use crate::project::{read_manifest, relative_path, ProjectError};
+use crate::git::{checkout, resolve_tag, GitError};
+use crate::project::{read_lock, read_manifest, relative_path, ProjectError};
 use mmmpm_common::{
-    module_name, validate_package_name, Dependency, LockedPackage, PackageManifest,
-    PackageNameError, PathDependency,
+    module_name, validate_package_name, Dependency, GitDependency, GitReference, GitReferenceError,
+    LockedPackage, PackageLock, PackageManifest, PackageNameError,
 };
 use semver::{Version, VersionReq};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -17,6 +19,8 @@ use thiserror::Error;
 /// Failure to select one package for every dependency of a project
 #[derive(Debug, Error)]
 pub enum ResolveError {
+    #[error(transparent)]
+    Lock(#[from] ProjectError),
     #[error("Failed to resolve '{name}' required by '{required_by}'")]
     Dependency {
         name: String,
@@ -25,15 +29,11 @@ pub enum ResolveError {
     },
     #[error("'{name}' required by '{required_by}' has the same name as this project")]
     SameNameAsProject { name: String, required_by: String },
-    #[error(
-        "Conflicting sources for '{name}': {} and {} (required by '{required_by}')",
-        .known.display(),
-        .found.display()
-    )]
+    #[error("Conflicting sources for '{name}': {known} and {found} (required by '{required_by}')")]
     ConflictingSources {
         name: String,
-        known: PathBuf,
-        found: PathBuf,
+        known: Box<PackageSource>,
+        found: Box<PackageSource>,
         required_by: String,
     },
     #[error("Packages '{first}' and '{second}' both use the module name '{module}'")]
@@ -53,6 +53,12 @@ pub enum DependencyError {
     RegistryUnsupported,
     #[error("Package directory {} not found", .path.display())]
     DirectoryNotFound { path: PathBuf, source: io::Error },
+    #[error("Package directory {} is outside of the git repository {url}", .path.display())]
+    OutsideRepository { path: PathBuf, url: String },
+    #[error(transparent)]
+    GitReference(#[from] GitReferenceError),
+    #[error(transparent)]
+    Git(#[from] GitError),
     #[error(transparent)]
     Manifest(#[from] ProjectError),
     #[error("The package in {} is named '{actual}', not '{expected}'", .root.display())]
@@ -68,6 +74,43 @@ pub enum DependencyError {
     },
 }
 
+/// Where a resolved package comes from
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageSource {
+    /// Canonical local directory
+    Path(PathBuf),
+    /// Commit in a git repository
+    Git(GitSource),
+}
+
+/// Commit in a git repository
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSource {
+    /// URL of the repository
+    pub url: String,
+    /// Reference in the manifest that selected the commit
+    pub reference: GitReference,
+    /// Full commit hash
+    pub commit: String,
+    /// Canonical directory with the files of the commit
+    pub checkout: PathBuf,
+}
+
+impl GitSource {
+    fn locked_name(url: &str, reference: &GitReference) -> String {
+        format!("git+{url}?{reference}")
+    }
+}
+
+impl fmt::Display for PackageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(root) => write!(f, "{}", root.display()),
+            Self::Git(git) => write!(f, "{}?{}#{}", git.url, git.reference, git.commit),
+        }
+    }
+}
+
 /// Package selected for a dependency
 #[derive(Debug, Clone)]
 pub struct ResolvedPackage {
@@ -75,15 +118,31 @@ pub struct ResolvedPackage {
     pub manifest: PackageManifest,
     /// Canonical directory of the package
     pub root: PathBuf,
+    /// Where the package comes from
+    pub source: PackageSource,
 }
 
 impl ResolvedPackage {
     /// Lock file entry of the package, for a project in `project_root`.
     pub fn to_locked(&self, project_root: &Path) -> LockedPackage {
+        let (source, commit, subdirectory) = match &self.source {
+            PackageSource::Path(root) => (
+                format!("path+{}", relative_path(project_root, root)),
+                None,
+                None,
+            ),
+            PackageSource::Git(git) => (
+                GitSource::locked_name(&git.url, &git.reference),
+                Some(git.commit.clone()),
+                Some(relative_path(&git.checkout, &self.root)).filter(|path| path != "."),
+            ),
+        };
         LockedPackage {
             name: self.manifest.name.clone(),
             version: self.manifest.version.clone(),
-            source: format!("path+{}", relative_path(project_root, &self.root)),
+            source,
+            commit,
+            subdirectory,
         }
     }
 }
@@ -92,12 +151,19 @@ impl ResolvedPackage {
 pub type Resolution = BTreeMap<String, ResolvedPackage>;
 
 /// Resolve the direct and transitive dependencies of the project in `project_root`.
+///
+/// A tag keeps the commit recorded in the lock file, even if it was moved in its repository.
 pub fn resolve(
     project_root: &Path,
     manifest: &PackageManifest,
 ) -> Result<Resolution, ResolveError> {
-    let resolution =
-        resolve_dependencies(Resolution::new(), &manifest.name, project_root, manifest)?;
+    let project = ResolvedPackage {
+        manifest: manifest.clone(),
+        root: project_root.to_path_buf(),
+        source: PackageSource::Path(project_root.to_path_buf()),
+    };
+    let lock = read_lock(project_root)?;
+    let resolution = resolve_dependencies(Resolution::new(), &manifest.name, &project, &lock)?;
     check_module_names(&resolution)?;
     Ok(resolution)
 }
@@ -105,17 +171,19 @@ pub fn resolve(
 fn resolve_dependencies(
     resolution: Resolution,
     project_name: &str,
-    parent_root: &Path,
-    parent: &PackageManifest,
+    parent: &ResolvedPackage,
+    lock: &PackageLock,
 ) -> Result<Resolution, ResolveError> {
+    let required_by = &parent.manifest.name;
     parent
+        .manifest
         .dependencies
         .iter()
         .try_fold(resolution, |resolution, (name, dependency)| {
-            let package = load_dependency(name, dependency, parent_root).map_err(|source| {
+            let package = load_dependency(name, dependency, parent, lock).map_err(|source| {
                 ResolveError::Dependency {
                     name: name.clone(),
-                    required_by: parent.name.clone(),
+                    required_by: required_by.clone(),
                     source: Box::new(source),
                 }
             })?;
@@ -123,23 +191,23 @@ fn resolve_dependencies(
             if name == project_name {
                 return Err(ResolveError::SameNameAsProject {
                     name: name.clone(),
-                    required_by: parent.name.clone(),
+                    required_by: required_by.clone(),
                 });
             }
             match resolution.get(name) {
                 Some(known) if known.root == package.root => Ok(resolution),
                 Some(known) => Err(ResolveError::ConflictingSources {
                     name: name.clone(),
-                    known: known.root.clone(),
-                    found: package.root,
-                    required_by: parent.name.clone(),
+                    known: Box::new(known.source.clone()),
+                    found: Box::new(package.source),
+                    required_by: required_by.clone(),
                 }),
                 None => {
                     let extended = resolution
                         .into_iter()
                         .chain([(name.clone(), package.clone())])
                         .collect();
-                    resolve_dependencies(extended, project_name, &package.root, &package.manifest)
+                    resolve_dependencies(extended, project_name, &package, lock)
                 }
             }
         })
@@ -148,21 +216,22 @@ fn resolve_dependencies(
 fn load_dependency(
     name: &str,
     dependency: &Dependency,
-    parent_root: &Path,
+    parent: &ResolvedPackage,
+    lock: &PackageLock,
 ) -> Result<ResolvedPackage, DependencyError> {
     validate_package_name(name)?;
-    let PathDependency { path, version } = match dependency {
-        Dependency::Path(path_dependency) => path_dependency,
+    let (root, source, version) = match dependency {
+        Dependency::Path(path) => {
+            let (root, source) = locate_path(&path.path, parent)?;
+            (root, source, &path.version)
+        }
+        Dependency::Git(git) => {
+            let source = fetch(git, lock)?;
+            let root = source.checkout.clone();
+            (root, PackageSource::Git(source), &git.version)
+        }
         Dependency::Registry(_) => return Err(DependencyError::RegistryUnsupported),
     };
-
-    let directory = parent_root.join(path);
-    let root = directory
-        .canonicalize()
-        .map_err(|source| DependencyError::DirectoryNotFound {
-            path: directory,
-            source,
-        })?;
     let manifest = read_manifest(&root)?;
 
     if manifest.name != name {
@@ -179,7 +248,54 @@ fn load_dependency(
         });
     }
 
-    Ok(ResolvedPackage { manifest, root })
+    Ok(ResolvedPackage {
+        manifest,
+        root,
+        source,
+    })
+}
+
+/// Directory of a path dependency. In a git repository, it belongs to the same commit.
+fn locate_path(
+    path: &Path,
+    parent: &ResolvedPackage,
+) -> Result<(PathBuf, PackageSource), DependencyError> {
+    let directory = parent.root.join(path);
+    let root = directory
+        .canonicalize()
+        .map_err(|source| DependencyError::DirectoryNotFound {
+            path: directory,
+            source,
+        })?;
+    let source = match &parent.source {
+        PackageSource::Path(_) => PackageSource::Path(root.clone()),
+        PackageSource::Git(git) if root.starts_with(&git.checkout) => parent.source.clone(),
+        PackageSource::Git(git) => {
+            return Err(DependencyError::OutsideRepository {
+                path: path.to_path_buf(),
+                url: git.url.clone(),
+            })
+        }
+    };
+    Ok((root, source))
+}
+
+fn fetch(dependency: &GitDependency, lock: &PackageLock) -> Result<GitSource, DependencyError> {
+    let url = &dependency.git;
+    let reference = dependency.reference()?;
+    let commit = match &reference {
+        GitReference::Rev(rev) => rev.clone(),
+        GitReference::Tag(tag) => lock
+            .commit_of(&GitSource::locked_name(url, &reference))
+            .map_or_else(|| resolve_tag(url, tag), |commit| Ok(commit.to_string()))?,
+    };
+    let checkout = checkout(url, &commit)?;
+    Ok(GitSource {
+        url: url.clone(),
+        reference,
+        commit,
+        checkout,
+    })
 }
 
 /// Reject packages such as `my-synth` and `my_synth`, which share one mimium module name.
