@@ -130,6 +130,11 @@ impl NameHistory {
         })
     }
 
+    /// Package name to which the records belong.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Digest of the latest record, which a project pins as the owner of the name.
     pub fn owner(&self) -> Digest {
         self.records[self.records.len() - 1].0
