@@ -1,8 +1,9 @@
 //! Integration tests for mmmpm init command
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 /// Get the path to the built mmmpm binary
@@ -267,4 +268,40 @@ fn test_init_multiple_packages_different_dirs() {
             name
         );
     }
+}
+
+/// The answers are saved, so that the next package does not ask again.
+#[cfg(unix)]
+#[test]
+fn test_init_asks_for_author_once() {
+    let home = TempDir::new().unwrap();
+    let init = |answers: &str| {
+        let project = TempDir::new().unwrap();
+        let mut child = Command::new(get_mmmpm_binary())
+            .args(["init", "my-package"])
+            .current_dir(project.path())
+            .env("HOME", home.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answers.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        fs::read_to_string(project.path().join("mmmpm.toml")).unwrap()
+    };
+
+    let first = init("Ann\nann@example.com\n");
+    assert!(first.contains("author = \"Ann\""), "{first}");
+    assert!(
+        first.contains("author_email = \"ann@example.com\""),
+        "{first}"
+    );
+    assert_eq!(init(""), first);
 }

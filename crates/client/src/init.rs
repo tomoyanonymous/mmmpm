@@ -86,16 +86,16 @@ fn read_config_author() -> Result<Option<(String, String)>, InitError> {
 fn write_config_author(name: &str, email: &str) -> Result<(), InitError> {
     let config_path = get_mmmpm_dir()?.join("config");
 
-    let mut config: toml::Value = if config_path.exists() {
+    let current = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
             .map_err(FileError::at(FileOperation::Read, &config_path))?;
-        toml::from_str(&content).unwrap_or_else(|_| toml::Value::Table(toml::value::Table::new()))
+        toml::from_str(&content).unwrap_or_default()
     } else {
-        toml::Value::Table(toml::value::Table::new())
+        toml::Table::new()
     };
-
-    config["author_name"] = toml::value::Value::String(name.to_string());
-    config["author_email"] = toml::value::Value::String(email.to_string());
+    let author = [("author_name", name), ("author_email", email)]
+        .map(|(key, text)| (key.to_string(), toml::Value::from(text)));
+    let config: toml::Table = current.into_iter().chain(author).collect();
 
     let content = toml::to_string_pretty(&config).map_err(InitError::SerializeConfig)?;
     fs::write(&config_path, content).map_err(FileError::at(FileOperation::Write, &config_path))?;
