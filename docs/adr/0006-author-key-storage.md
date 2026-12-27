@@ -1,6 +1,6 @@
 # ADR-0006: Storage of author keys
 
-- Status: Proposed
+- Status: Accepted. The keychain is implemented together with `mmmpm publish`.
 - Date: 2026-12-27
 
 ## Context
@@ -14,15 +14,16 @@ Store the key in `~/.mmmpm/keys/author`, in the private key format of OpenSSH.
 - The file is encrypted with a passphrase. Storing it unencrypted needs the explicit option `--no-passphrase`.
 - On Unix, only the user can read the file. On Windows, it has the permissions of the home directory.
 - mmmpm never overwrites a key.
+- The keychain of the operating system can keep the passphrase, but never the key. `mmmpm key new` asks whether to use it, because other programs of the user may then get the passphrase. Without a keychain, mmmpm asks for the passphrase.
 - `MMMPM_KEY_FILE` and `MMMPM_KEY_PASSPHRASE` replace the path and the prompt.
 
 ## Alternatives
 
-- **Keychain of the operating system:** needs no extra passphrase, and [Cargo recommends it for registry tokens](https://doc.rust-lang.org/cargo/reference/registry-authentication.html). A token can be issued again, but this key cannot, and a copy for backup is harder to get out of a keychain. Linux also needs a running service for it. It could later keep the passphrase.
+- **Key itself in the keychain of the operating system:** needs no extra passphrase, and [Cargo recommends it for registry tokens](https://doc.rust-lang.org/cargo/reference/registry-authentication.html). A token can be issued again, but this key cannot, and a copy for backup is harder to get out of a keychain. Linux also needs a running service for it.
 - **Key in the user's `~/.ssh`:** saves a file, but joins two purposes in one key, so replacing one means replacing both.
 - **Own file format:** has no advantage over a format that `ssh-keygen` can read and re-encrypt.
 
 ## Consequences
 
-- Signing asks for the passphrase each time.
+- Signing asks for the passphrase each time, unless the keychain keeps it.
 - Users have to make their own backup. `mmmpm key new` says so.
