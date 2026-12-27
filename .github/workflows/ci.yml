@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch cancels its outdated run. Runs on main finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Lint and test (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MIMIUM_PACKAGE: mimium-v4.1.5-x86_64-unknown-linux-gnu
+      MIMIUM_SHA256: 9027ab2564623764d57cd7f2967ab8387e3dea58c2d8caeba9c0e637cf699466
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Install mimium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 "https://github.com/mimium-org/mimium-rs/releases/download/v4.1.5/$MIMIUM_PACKAGE.zip"
+          echo "$MIMIUM_SHA256  $MIMIUM_PACKAGE.zip" | sha256sum --check
+          unzip -q "$MIMIUM_PACKAGE.zip"
+          echo "MMMPM_MIMIUM_CLI=$RUNNER_TEMP/$MIMIUM_PACKAGE/mimium-cli" >> "$GITHUB_ENV"
+      - name: Run tests that need mimium
+        run: cargo test -p mmmpm-client --locked -- --ignored
+
+  # The server and its database driver are only built on Linux.
+  client:
+    name: Test the client (${{ matrix.os }})
+    # macOS minutes cost about ten times as much as Linux minutes in a private repository.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.ref == 'refs/heads/main' && '["windows-latest", "macos-latest"]' || '["windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test -p mmmpm-client -p mmmpm-common -p mmmpm-signer --locked
