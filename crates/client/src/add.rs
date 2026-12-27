@@ -146,7 +146,10 @@ fn add_dependency(
         .map_err(FileError::at(FileOperation::Write, &manifest_path))?;
     install_resolution(project_root, &resolution)?;
 
-    println!("Added {package_name} ({})", resolution[package_name].source);
+    println!(
+        "Added {package_name} ({})",
+        resolution[package_name].location()
+    );
     Ok(())
 }
 

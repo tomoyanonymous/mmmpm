@@ -34,7 +34,8 @@ This document collects API proposals, data formats, canonical serialization, ver
 
 ### Git dependencies
 - A dependency is the package at the root of a repository: `{ git = "<url>", tag = "<tag>" }` or `{ git = "<url>", rev = "<commit>" }`. Exactly one of `tag` and `rev` is required, and `rev` is a full hash. Branches are not accepted, because they move by design.
-- `mmmpm.lock` records the commit. A tag is looked up only when the lock has no commit for the same URL and tag.
+- `mmmpm.lock` records the commit. A tag is looked up only when the lock has no commit for the same URL and tag. If dependencies select one commit in different ways, such as by two tags, the lock keeps all of them in `other_sources`.
+- The URL cannot be a relative path, because the lock file and the cache identify a repository by its URL. Use a `path` dependency instead.
 - A `path` dependency inside a git package has to stay in the repository. It is locked with the same commit and its `subdirectory`.
 - One commit is downloaded per package, without the history, to `~/.mmmpm/cache/git/<repository>/<commit>`.
 

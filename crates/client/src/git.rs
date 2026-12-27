@@ -52,12 +52,30 @@ pub enum GitError {
         url: String,
         message: String,
     },
+    #[error(
+        "'{0}' is not a URL or an absolute path. Use {{ path = \"...\" }} for a package in a local \
+         directory"
+    )]
+    RelativeUrl(String),
     #[error("'{0}' is not a valid tag name")]
     InvalidTag(String),
     #[error("Tag '{tag}' not found in {url}")]
     TagNotFound { tag: String, url: String },
     #[error(transparent)]
     File(#[from] FileError),
+}
+
+/// Reject a relative path, whose meaning would depend on the directory in which mmmpm runs.
+pub fn validate_url(url: &str) -> Result<(), GitError> {
+    // Like git, take `host:path` as an address only if no slash comes before the colon.
+    let has_host_or_scheme = url
+        .split_once(':')
+        .is_some_and(|(start, _)| !start.contains('/'));
+    if has_host_or_scheme || Path::new(url).is_absolute() {
+        Ok(())
+    } else {
+        Err(GitError::RelativeUrl(url.to_string()))
+    }
 }
 
 /// Commit that a tag currently points to in the repository.
@@ -238,6 +256,20 @@ mod tests {
         assert!(first.starts_with("my-synth-"), "{first}");
         assert_ne!(first, repository_key("https://example.com/b/my-synth.git"));
         assert!(repository_key("https://example.com/..").starts_with('-'));
+    }
+
+    #[test]
+    fn relative_urls_are_rejected() {
+        [
+            "https://example.com/a.git",
+            "git@example.com:a/b.git",
+            "file:///a",
+        ]
+        .iter()
+        .for_each(|url| assert!(validate_url(url).is_ok(), "{url}"));
+        ["../synth", "./synth", "synth", "a/b:c", ""]
+            .iter()
+            .for_each(|url| assert!(validate_url(url).is_err(), "{url}"));
     }
 
     #[test]

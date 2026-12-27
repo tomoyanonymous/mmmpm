@@ -3,14 +3,14 @@
 //! mimium prefixes the functions of a module with the module name only, so two copies of a package
 //! cannot be loaded together. Every package name therefore resolves to exactly one package.
 
-use crate::git::{checkout, resolve_tag, GitError};
+use crate::git::{checkout, resolve_tag, validate_url, GitError};
 use crate::project::{read_lock, read_manifest, relative_path, ProjectError};
 use mmmpm_common::{
     module_name, validate_package_name, Dependency, GitDependency, GitReference, GitReferenceError,
     LockedPackage, PackageLock, PackageManifest, PackageNameError,
 };
 use semver::{Version, VersionReq};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,8 +32,8 @@ pub enum ResolveError {
     #[error("Conflicting sources for '{name}': {known} and {found} (required by '{required_by}')")]
     ConflictingSources {
         name: String,
-        known: Box<PackageSource>,
-        found: Box<PackageSource>,
+        known: String,
+        found: String,
         required_by: String,
     },
     #[error("Packages '{first}' and '{second}' both use the module name '{module}'")]
@@ -97,9 +97,14 @@ pub struct GitSource {
 }
 
 impl GitSource {
-    fn locked_name(url: &str, reference: &GitReference) -> String {
-        format!("git+{url}?{reference}")
+    /// Name of the source in the lock file
+    fn locked_name(&self) -> String {
+        locked_git_source(&self.url, &self.reference)
     }
+}
+
+fn locked_git_source(url: &str, reference: &GitReference) -> String {
+    format!("git+{url}?{reference}")
 }
 
 impl fmt::Display for PackageSource {
@@ -120,29 +125,58 @@ pub struct ResolvedPackage {
     pub root: PathBuf,
     /// Where the package comes from
     pub source: PackageSource,
+    /// Names in the lock file of other git sources that select the same commit
+    pub other_sources: BTreeSet<String>,
 }
 
 impl ResolvedPackage {
+    /// Source of the package, with its directory if it is not the root of a git repository.
+    pub fn location(&self) -> String {
+        match self.subdirectory() {
+            Some(directory) => format!("{} in {directory}", self.source),
+            None => self.source.to_string(),
+        }
+    }
+
+    fn subdirectory(&self) -> Option<String> {
+        match &self.source {
+            PackageSource::Path(_) => None,
+            PackageSource::Git(git) => {
+                Some(relative_path(&git.checkout, &self.root)).filter(|path| path != ".")
+            }
+        }
+    }
+
+    /// Remember the source of `other`, which is the same package.
+    fn with_source_of(self, other: &ResolvedPackage) -> Self {
+        match &other.source {
+            PackageSource::Git(git) if self.source != other.source => Self {
+                other_sources: self
+                    .other_sources
+                    .into_iter()
+                    .chain([git.locked_name()])
+                    .collect(),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// Lock file entry of the package, for a project in `project_root`.
     pub fn to_locked(&self, project_root: &Path) -> LockedPackage {
-        let (source, commit, subdirectory) = match &self.source {
-            PackageSource::Path(root) => (
-                format!("path+{}", relative_path(project_root, root)),
-                None,
-                None,
-            ),
-            PackageSource::Git(git) => (
-                GitSource::locked_name(&git.url, &git.reference),
-                Some(git.commit.clone()),
-                Some(relative_path(&git.checkout, &self.root)).filter(|path| path != "."),
-            ),
+        let (source, commit) = match &self.source {
+            PackageSource::Path(root) => {
+                (format!("path+{}", relative_path(project_root, root)), None)
+            }
+            PackageSource::Git(git) => (git.locked_name(), Some(git.commit.clone())),
         };
         LockedPackage {
             name: self.manifest.name.clone(),
             version: self.manifest.version.clone(),
             source,
+            other_sources: self.other_sources.clone(),
             commit,
-            subdirectory,
+            subdirectory: self.subdirectory(),
         }
     }
 }
@@ -161,6 +195,7 @@ pub fn resolve(
         manifest: manifest.clone(),
         root: project_root.to_path_buf(),
         source: PackageSource::Path(project_root.to_path_buf()),
+        other_sources: BTreeSet::new(),
     };
     let lock = read_lock(project_root)?;
     let resolution = resolve_dependencies(Resolution::new(), &manifest.name, &project, &lock)?;
@@ -195,11 +230,17 @@ fn resolve_dependencies(
                 });
             }
             match resolution.get(name) {
-                Some(known) if known.root == package.root => Ok(resolution),
+                Some(known) if known.root == package.root => {
+                    let merged = known.clone().with_source_of(&package);
+                    Ok(resolution
+                        .into_iter()
+                        .chain([(name.clone(), merged)])
+                        .collect())
+                }
                 Some(known) => Err(ResolveError::ConflictingSources {
                     name: name.clone(),
-                    known: Box::new(known.source.clone()),
-                    found: Box::new(package.source),
+                    known: known.location(),
+                    found: package.location(),
                     required_by: required_by.clone(),
                 }),
                 None => {
@@ -252,6 +293,7 @@ fn load_dependency(
         manifest,
         root,
         source,
+        other_sources: BTreeSet::new(),
     })
 }
 
@@ -282,11 +324,12 @@ fn locate_path(
 
 fn fetch(dependency: &GitDependency, lock: &PackageLock) -> Result<GitSource, DependencyError> {
     let url = &dependency.git;
+    validate_url(url)?;
     let reference = dependency.reference()?;
     let commit = match &reference {
         GitReference::Rev(rev) => rev.clone(),
         GitReference::Tag(tag) => lock
-            .commit_of(&GitSource::locked_name(url, &reference))
+            .commit_of(&locked_git_source(url, &reference))
             .map_or_else(|| resolve_tag(url, tag), |commit| Ok(commit.to_string()))?,
     };
     let checkout = checkout(url, &commit)?;

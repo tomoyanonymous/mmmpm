@@ -1,7 +1,7 @@
 use crate::name::module_name;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -209,6 +209,9 @@ pub struct LockedPackage {
     /// Where the package comes from: `path+../my-synth` (relative to the lock file) or
     /// `git+https://example.com/my-synth.git?tag=v1.0.0`
     pub source: String,
+    /// Other git sources that dependencies use for the same commit, e.g. a second tag
+    #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
+    pub other_sources: BTreeSet<String>,
     /// Commit of a git source
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
@@ -232,7 +235,7 @@ impl PackageLock {
     pub fn commit_of(&self, source: &str) -> Option<&str> {
         self.packages
             .iter()
-            .filter(|package| package.source == source)
+            .filter(|package| package.source == source || package.other_sources.contains(source))
             .find_map(|package| package.commit.as_deref())
             .filter(|commit| is_commit_hash(commit))
     }

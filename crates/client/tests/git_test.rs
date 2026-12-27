@@ -154,6 +154,10 @@ fn add_git_updates_manifest_only_on_success() {
         assert_eq!(read(&manifest), before);
     });
 
+    let error =
+        stderr_of_failure(workspace.run(&["add", "synth", "--git", "../synth", "--tag", "v1"]));
+    assert!(error.contains("not a URL or an absolute path"), "{error}");
+
     let wrong_url = format!("{url}-missing");
     let error =
         stderr_of_failure(workspace.run(&["add", "synth", "--git", &wrong_url, "--tag", "v1"]));
@@ -212,4 +216,53 @@ fn only_downloads_need_git() {
     workspace.package("app", &tag);
     workspace.install();
     assert!(workspace.run_without_git(&["install"]).status.success());
+}
+
+/// Two tags of one commit stay pinned, although the project uses one copy of the package.
+#[test]
+fn lock_keeps_every_tag_of_a_commit() {
+    let workspace = Workspace::new();
+    workspace.git(&["tag", "stable"]);
+    workspace.package("effect", &workspace.dependency("tag = \"stable\""));
+    workspace.package(
+        "app",
+        &format!(
+            "effect = {{ path = \"../effect\" }}\n{}",
+            workspace.dependency("tag = \"v1\"")
+        ),
+    );
+    workspace.install();
+    let lock = workspace.lock();
+
+    write(workspace.path("synth/synth.mmm"), "pub fn value(){ 2.0 }\n");
+    workspace.commit("v1");
+    workspace.install();
+    assert_eq!(workspace.lock(), lock);
+
+    fs::rename(workspace.path("synth"), workspace.path("moved")).unwrap();
+    workspace.install();
+    assert_eq!(workspace.lock(), lock);
+}
+
+#[test]
+fn conflict_in_one_repository_names_both_directories() {
+    let workspace = Workspace::new();
+    package(&workspace.path("synth/other"), "tuning", "tuning", "");
+    package(
+        &workspace.path("synth/libs"),
+        "scale",
+        "scale",
+        "tuning = { path = \"../../other/tuning\" }\n",
+    );
+    workspace.package(
+        "synth",
+        "scale = { path = \"libs/scale\" }\ntuning = { path = \"libs/tuning\" }\n",
+    );
+    workspace.commit("v2");
+    workspace.package("app", &workspace.dependency("tag = \"v2\""));
+
+    let error = stderr_of_failure(workspace.run(&["install"]));
+    ["libs/tuning", "other/tuning"]
+        .iter()
+        .for_each(|directory| assert!(error.contains(directory), "{error}"));
 }

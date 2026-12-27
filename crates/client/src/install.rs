@@ -50,9 +50,14 @@ pub fn install_resolution(
 /// Handle the install command
 pub fn handle_install() -> Result<(), InstallError> {
     let resolution = install_project(&find_project_root()?)?;
-    resolution
-        .values()
-        .for_each(|p| println!("{} {} ({})", p.manifest.name, p.manifest.version, p.source));
+    resolution.values().for_each(|p| {
+        println!(
+            "{} {} ({})",
+            p.manifest.name,
+            p.manifest.version,
+            p.location()
+        )
+    });
     println!("Installed {} package(s)", resolution.len());
     Ok(())
 }
