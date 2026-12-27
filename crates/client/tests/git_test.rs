@@ -62,12 +62,18 @@ impl Workspace {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    /// Run mmmpm with a `PATH` in which there is no git.
+    fn run_without_git(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[("PATH", self.path("app").to_str().unwrap())])
+    }
+
+    fn run_with(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
         let cache = self.path("cache");
-        mmmpm(
-            &self.path("app"),
-            args,
-            &[("MMMPM_CACHE_DIR", cache.to_str().unwrap())],
-        )
+        let cache = ("MMMPM_CACHE_DIR", cache.to_str().unwrap());
+        mmmpm(&self.path("app"), args, &[envs, &[cache]].concat())
     }
 
     fn install(&self) {
@@ -182,4 +188,28 @@ fn install_rejects_different_commits_and_paths_outside_the_repository() {
     workspace.package("app", &workspace.dependency("tag = \"v2\""));
     let error = stderr_of_failure(workspace.run(&["install"]));
     assert!(error.contains("outside of the git repository"), "{error}");
+}
+
+#[test]
+fn only_downloads_need_git() {
+    let workspace = Workspace::new();
+    let commit = workspace.git(&["rev-parse", "HEAD"]);
+    let tag = workspace.dependency("tag = \"v1\"");
+    [
+        tag.clone(),
+        workspace.dependency(&format!("rev = \"{commit}\"")),
+    ]
+    .iter()
+    .for_each(|dependency| {
+        workspace.package("app", dependency);
+        let error = stderr_of_failure(workspace.run_without_git(&["install"]));
+        assert!(error.contains("Install git"), "{error}");
+    });
+
+    workspace.package("app", "tuning = { path = \"../synth/libs/tuning\" }\n");
+    assert!(workspace.run_without_git(&["install"]).status.success());
+
+    workspace.package("app", &tag);
+    workspace.install();
+    assert!(workspace.run_without_git(&["install"]).status.success());
 }

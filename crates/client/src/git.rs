@@ -37,7 +37,7 @@ const UNREADABLE_REPOSITORY_MESSAGES: [&str; 8] = [
 pub enum GitError {
     #[error("Could not determine home directory. Set {CACHE_DIR_ENV}")]
     HomeDirectory,
-    #[error("git not found. Install git to use git dependencies")]
+    #[error("git not found. Install git (https://git-scm.com) to use git dependencies")]
     GitNotFound,
     #[error("Failed to run git")]
     Run(#[source] io::Error),
@@ -63,8 +63,10 @@ pub enum GitError {
 /// Commit that a tag currently points to in the repository.
 pub fn resolve_tag(url: &str, tag: &str) -> Result<String, GitError> {
     let name = format!("refs/tags/{tag}");
-    git("check-ref-format", url, [name.as_str()])
-        .map_err(|_| GitError::InvalidTag(tag.to_string()))?;
+    git("check-ref-format", url, [name.as_str()]).map_err(|error| match error {
+        GitError::Command { .. } => GitError::InvalidTag(tag.to_string()),
+        other => other,
+    })?;
 
     // An annotated tag is an object of its own. git lists its commit under the name with `^{}`.
     let peeled = format!("{name}^{{}}");
