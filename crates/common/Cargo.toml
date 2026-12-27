@@ -13,6 +13,8 @@ semver = { workspace = true }
 thiserror = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
+base64 = "0.22"
+hex = "0.4"
 
 [dev-dependencies]
 toml = { workspace = true }
