@@ -1,35 +1,70 @@
 //! Package initialization functionality
 
-use anyhow::{anyhow, Context, Result};
-use mmmpm_common::{validate_package_name, PackageManifest};
+use crate::error::{FileError, FileOperation};
+use crate::project::MANIFEST_FILE;
+use mmmpm_common::{validate_package_name, PackageManifest, PackageNameError};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use thiserror::Error;
+
+/// Failure to initialize a package
+#[derive(Debug, Error)]
+pub enum InitError {
+    #[error(transparent)]
+    Name(#[from] PackageNameError),
+    #[error("{MANIFEST_FILE} already exists in this directory")]
+    ManifestExists,
+    #[error("Could not determine home directory")]
+    HomeDirectory,
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("Failed to parse {}", .path.display())]
+    ParseConfig {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+    #[error("Failed to serialize config")]
+    SerializeConfig(#[source] toml::ser::Error),
+    #[error("Failed to serialize {MANIFEST_FILE}")]
+    SerializeManifest(#[source] toml::ser::Error),
+    #[error("Failed to read the author information")]
+    Prompt(#[source] io::Error),
+    #[error("Author name cannot be empty")]
+    EmptyAuthorName,
+    #[error("Author email cannot be empty")]
+    EmptyAuthorEmail,
+}
 
 /// Get or create .mmmpm config directory
-fn get_mmmpm_dir() -> Result<std::path::PathBuf> {
+fn get_mmmpm_dir() -> Result<PathBuf, InitError> {
     let dir = dirs::home_dir()
-        .ok_or_else(|| anyhow!("Could not determine home directory"))?
+        .ok_or(InitError::HomeDirectory)?
         .join(".mmmpm");
 
     if !dir.exists() {
-        fs::create_dir_all(&dir).context("Failed to create .mmmpm directory")?;
+        fs::create_dir_all(&dir).map_err(FileError::at(FileOperation::Create, &dir))?;
     }
 
     Ok(dir)
 }
 
 /// Read author from .mmmpm/config file
-fn read_config_author() -> Result<Option<(String, String)>> {
+fn read_config_author() -> Result<Option<(String, String)>, InitError> {
     let config_path = get_mmmpm_dir()?.join("config");
 
     if !config_path.exists() {
         return Ok(None);
     }
 
-    let content = fs::read_to_string(&config_path).context("Failed to read .mmmpm/config")?;
-    let config: toml::Value = toml::from_str(&content).context("Failed to parse .mmmpm/config")?;
+    let content = fs::read_to_string(&config_path)
+        .map_err(FileError::at(FileOperation::Read, &config_path))?;
+    let config: toml::Value =
+        toml::from_str(&content).map_err(|source| InitError::ParseConfig {
+            path: config_path,
+            source: Box::new(source),
+        })?;
 
     let name = config
         .get("author_name")
@@ -48,11 +83,12 @@ fn read_config_author() -> Result<Option<(String, String)>> {
 }
 
 /// Write author to .mmmpm/config file
-fn write_config_author(name: &str, email: &str) -> Result<()> {
+fn write_config_author(name: &str, email: &str) -> Result<(), InitError> {
     let config_path = get_mmmpm_dir()?.join("config");
 
     let mut config: toml::Value = if config_path.exists() {
-        let content = fs::read_to_string(&config_path).context("Failed to read .mmmpm/config")?;
+        let content = fs::read_to_string(&config_path)
+            .map_err(FileError::at(FileOperation::Read, &config_path))?;
         toml::from_str(&content).unwrap_or_else(|_| toml::Value::Table(toml::value::Table::new()))
     } else {
         toml::Value::Table(toml::value::Table::new())
@@ -61,8 +97,8 @@ fn write_config_author(name: &str, email: &str) -> Result<()> {
     config["author_name"] = toml::value::Value::String(name.to_string());
     config["author_email"] = toml::value::Value::String(email.to_string());
 
-    let content = toml::to_string_pretty(&config).context("Failed to serialize config")?;
-    fs::write(&config_path, content).context("Failed to write .mmmpm/config")?;
+    let content = toml::to_string_pretty(&config).map_err(InitError::SerializeConfig)?;
+    fs::write(&config_path, content).map_err(FileError::at(FileOperation::Write, &config_path))?;
 
     Ok(())
 }
@@ -108,31 +144,29 @@ fn get_git_author() -> Option<(String, String)> {
     Some((name, email))
 }
 
-/// Prompt user for author information interactively
-fn prompt_for_author() -> Result<(String, String)> {
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
+/// Ask for one line of text on the terminal
+fn prompt(label: &str) -> Result<String, InitError> {
+    let read_answer = || {
+        print!("{label}: ");
+        io::stdout().flush()?;
+        io::stdin().lines().next().transpose()
+    };
+    read_answer()
+        .map(|answer| answer.unwrap_or_default().trim().to_string())
+        .map_err(InitError::Prompt)
+}
 
+/// Prompt user for author information interactively
+fn prompt_for_author() -> Result<(String, String), InitError> {
     println!("\n Git author not found. Please enter your author information:");
 
-    write!(stdout, "Name: ")?;
-    stdout.flush()?;
-    let mut name = String::new();
-    stdin.read_line(&mut name)?;
-    let name = name.trim().to_string();
-
+    let name = prompt("Name")?;
     if name.is_empty() {
-        return Err(anyhow!("Author name cannot be empty"));
+        return Err(InitError::EmptyAuthorName);
     }
-
-    write!(stdout, "Email: ")?;
-    stdout.flush()?;
-    let mut email = String::new();
-    stdin.read_line(&mut email)?;
-    let email = email.trim().to_string();
-
+    let email = prompt("Email")?;
     if email.is_empty() {
-        return Err(anyhow!("Author email cannot be empty"));
+        return Err(InitError::EmptyAuthorEmail);
     }
 
     // Save to config for future use
@@ -142,7 +176,7 @@ fn prompt_for_author() -> Result<(String, String)> {
 }
 
 /// Resolve author from config, git, or interactive prompt
-fn resolve_author() -> Result<(String, String)> {
+fn resolve_author() -> Result<(String, String), InitError> {
     // Try .mmmpm/config first
     if let Ok(Some((name, email))) = read_config_author() {
         println!("Using author from config: {name} <{email}>");
@@ -160,14 +194,14 @@ fn resolve_author() -> Result<(String, String)> {
 }
 
 /// Handle the init command
-pub fn handle_init(package_name: &str) -> Result<()> {
+pub fn handle_init(package_name: &str) -> Result<(), InitError> {
     // Validate package name
     validate_package_name(package_name)?;
 
     // Check if mmmpm.toml already exists
-    let manifest_path = Path::new("mmmpm.toml");
+    let manifest_path = Path::new(MANIFEST_FILE);
     if manifest_path.exists() {
-        return Err(anyhow!("mmmpm.toml already exists in this directory"));
+        return Err(InitError::ManifestExists);
     }
 
     // Resolve author
@@ -182,10 +216,11 @@ pub fn handle_init(package_name: &str) -> Result<()> {
     };
 
     // Serialize to TOML
-    let toml_content = toml::to_string_pretty(&manifest)?;
+    let toml_content = toml::to_string_pretty(&manifest).map_err(InitError::SerializeManifest)?;
 
     // Write to file
-    fs::write(manifest_path, toml_content).context("Failed to write mmmpm.toml")?;
+    fs::write(manifest_path, toml_content)
+        .map_err(FileError::at(FileOperation::Write, manifest_path))?;
 
     println!("Created mmmpm.toml for package: {package_name}");
 

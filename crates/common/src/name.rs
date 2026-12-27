@@ -1,6 +1,6 @@
 //! Package names and the mimium module names derived from them.
 
-use anyhow::{bail, Result};
+use thiserror::Error;
 
 /// Words that mimium's tokenizer does not treat as identifiers.
 const MIMIUM_KEYWORDS: [&str; 24] = [
@@ -55,6 +55,21 @@ const MIMIUM_STANDARD_MODULES: [&str; 18] = [
     "space",
 ];
 
+/// Reason why a package name is rejected
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PackageNameError {
+    #[error("Package name cannot be empty")]
+    Empty,
+    #[error("Package name must contain only lowercase letters, numbers, hyphens, and underscores")]
+    InvalidCharacter,
+    #[error("Package name '{0}' cannot start with a number, because mimium could not load it as a module")]
+    LeadingDigit(String),
+    #[error("Package name '{0}' is a reserved word in mimium")]
+    ReservedWord(String),
+    #[error("Package name '{0}' is already used by a module in the mimium standard library")]
+    StandardModule(String),
+}
+
 /// Name used to refer to a package in mimium code, e.g. `my_synth` for `my-synth`.
 ///
 /// mimium identifiers cannot contain hyphens, so they are replaced with underscores.
@@ -63,30 +78,28 @@ pub fn module_name(package_name: &str) -> String {
 }
 
 /// Check that a name is well formed and can be loaded as a mimium module.
-pub fn validate_package_name(name: &str) -> Result<()> {
+pub fn validate_package_name(name: &str) -> Result<(), PackageNameError> {
     if name.is_empty() {
-        bail!("Package name cannot be empty");
+        return Err(PackageNameError::Empty);
     }
 
     let valid_chars = name
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if !valid_chars {
-        bail!(
-            "Package name must contain only lowercase letters, numbers, hyphens, and underscores"
-        );
+        return Err(PackageNameError::InvalidCharacter);
     }
 
     if name.starts_with(|c: char| c.is_ascii_digit()) {
-        bail!("Package name '{name}' cannot start with a number, because mimium could not load it as a module");
+        return Err(PackageNameError::LeadingDigit(name.to_string()));
     }
 
     let module = module_name(name);
     if MIMIUM_KEYWORDS.contains(&module.as_str()) {
-        bail!("Package name '{name}' is a reserved word in mimium");
+        return Err(PackageNameError::ReservedWord(name.to_string()));
     }
     if MIMIUM_STANDARD_MODULES.contains(&module.as_str()) {
-        bail!("Package name '{name}' is already used by a module in the mimium standard library");
+        return Err(PackageNameError::StandardModule(name.to_string()));
     }
 
     Ok(())

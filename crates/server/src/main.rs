@@ -1,8 +1,7 @@
 //! mmmpm registry server
 
 use actix_web::{get, web, App, HttpResponse, HttpServer, Responder};
-use anyhow::Result;
-use sea_orm::{Database, DbConn};
+use sea_orm::{Database, DbConn, DbErr};
 use std::sync::Arc;
 
 /// Application state containing database connection
@@ -19,7 +18,7 @@ async fn health(_data: web::Data<Arc<AppState>>) -> impl Responder {
 }
 
 /// Initialize database connection
-async fn init_db() -> Result<DbConn> {
+async fn init_db() -> Result<DbConn, DbErr> {
     let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         "postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry".to_string()
     });

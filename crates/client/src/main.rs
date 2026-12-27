@@ -1,14 +1,30 @@
 //! mmmpm CLI client
 
-use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use mmmpm_client::add::{handle_add, handle_add_path};
-use mmmpm_client::init::handle_init;
-use mmmpm_client::install::handle_install;
-use mmmpm_client::play::handle_play;
+use mmmpm_client::add::{handle_add, handle_add_path, AddError};
+use mmmpm_client::error::error_chain;
+use mmmpm_client::init::{handle_init, InitError};
+use mmmpm_client::install::{handle_install, InstallError};
+use mmmpm_client::play::{handle_play, PlayError};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use thiserror::Error;
+
+/// Failure of a command
+#[derive(Debug, Error)]
+enum CommandError {
+    #[error(transparent)]
+    Init(#[from] InitError),
+    #[error(transparent)]
+    Add(#[from] AddError),
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error(transparent)]
+    Play(#[from] PlayError),
+    #[error("Installing '{0}' from a registry is not implemented yet")]
+    RegistryInstallUnsupported(String),
+}
 
 #[derive(Parser)]
 #[command(name = "mmmpm")]
@@ -103,12 +119,12 @@ enum LabelCommands {
 #[tokio::main]
 async fn main() -> ExitCode {
     run(Cli::parse().command).await.unwrap_or_else(|error| {
-        eprintln!("Error: {error:#}");
+        eprintln!("Error: {}", error_chain(&error));
         ExitCode::FAILURE
     })
 }
 
-async fn run(command: Commands) -> Result<ExitCode> {
+async fn run(command: Commands) -> Result<ExitCode, CommandError> {
     match command {
         Commands::Init { name } => handle_init(&name)?,
         Commands::Add {
@@ -120,9 +136,7 @@ async fn run(command: Commands) -> Result<ExitCode> {
             None => handle_add(&package_name, semver.as_deref()).await?,
         },
         Commands::Install { work_ref, .. } => match work_ref {
-            Some(work_ref) => {
-                bail!("Installing '{work_ref}' from a registry is not implemented yet")
-            }
+            Some(work_ref) => return Err(CommandError::RegistryInstallUnsupported(work_ref)),
             None => handle_install()?,
         },
         Commands::Play { file, mimium_args } => {

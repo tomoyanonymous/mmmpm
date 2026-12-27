@@ -1,9 +1,11 @@
 //! Locating a project and reading its manifest
 
-use anyhow::{anyhow, Context, Result};
+use crate::error::{FileError, FileOperation};
 use mmmpm_common::PackageManifest;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use thiserror::Error;
 
 /// File name of the package manifest
 pub const MANIFEST_FILE: &str = "mmmpm.toml";
@@ -12,24 +14,42 @@ pub const LOCK_FILE: &str = "mmmpm.lock";
 /// Directory that exposes the entry file of each dependency to mimium
 pub const PACKAGES_DIR: &str = "mmmpm_packages";
 
+/// Failure to locate a project or to read its manifest
+#[derive(Debug, Error)]
+pub enum ProjectError {
+    #[error("Failed to get the current directory")]
+    CurrentDirectory(#[source] io::Error),
+    #[error("{MANIFEST_FILE} not found. Run 'mmmpm init <name>' first")]
+    NotFound,
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("Failed to parse {}", .path.display())]
+    Parse {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+}
+
 /// Find the closest directory with a manifest, starting from the current directory.
-pub fn find_project_root() -> Result<PathBuf> {
+pub fn find_project_root() -> Result<PathBuf, ProjectError> {
     let current = std::env::current_dir()
         .and_then(|dir| dir.canonicalize())
-        .context("Failed to get the current directory")?;
+        .map_err(ProjectError::CurrentDirectory)?;
     current
         .ancestors()
         .find(|dir| dir.join(MANIFEST_FILE).is_file())
         .map(Path::to_path_buf)
-        .ok_or_else(|| anyhow!("{MANIFEST_FILE} not found. Run 'mmmpm init <name>' first"))
+        .ok_or(ProjectError::NotFound)
 }
 
 /// Read the manifest of the package in `package_root`.
-pub fn read_manifest(package_root: &Path) -> Result<PackageManifest> {
+pub fn read_manifest(package_root: &Path) -> Result<PackageManifest, ProjectError> {
     let path = package_root.join(MANIFEST_FILE);
-    let content =
-        fs::read_to_string(&path).with_context(|| format!("Failed to read {}", path.display()))?;
-    toml::from_str(&content).with_context(|| format!("Failed to parse {}", path.display()))
+    let content = fs::read_to_string(&path).map_err(FileError::at(FileOperation::Read, &path))?;
+    toml::from_str(&content).map_err(|source| ProjectError::Parse {
+        path,
+        source: Box::new(source),
+    })
 }
 
 /// Path from `base` to `target`, both canonical, written with `/` on every platform.

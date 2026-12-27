@@ -1,14 +1,49 @@
 //! Adding dependencies to a project
 
-use crate::install::install_project;
-use crate::project::{find_project_root, relative_path, MANIFEST_FILE};
-use crate::resolve::resolve;
-use anyhow::{anyhow, bail, Context, Result};
-use mmmpm_common::{validate_package_name, VersionInfo, VersionsResponse};
-use semver::VersionReq;
+use crate::error::{FileError, FileOperation};
+use crate::install::{install_project, InstallError};
+use crate::project::{find_project_root, relative_path, ProjectError, MANIFEST_FILE};
+use crate::resolve::{resolve, ResolveError};
+use mmmpm_common::{validate_package_name, PackageNameError, VersionInfo, VersionsResponse};
+use semver::{Version, VersionReq};
 use std::fs;
-use std::path::Path;
-use toml_edit::{value, DocumentMut, InlineTable, Item, Table};
+use std::io;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use toml_edit::{value, DocumentMut, InlineTable, Item, Table, TomlError};
+
+/// Failure to add a dependency to a project
+#[derive(Debug, Error)]
+pub enum AddError {
+    #[error(transparent)]
+    Name(#[from] PackageNameError),
+    #[error("Failed to parse the version requirement")]
+    Requirement(#[source] semver::Error),
+    #[error("Failed to fetch versions from {url}")]
+    FetchVersions { url: String, source: reqwest::Error },
+    #[error("Failed to parse versions response")]
+    ParseVersions(#[source] reqwest::Error),
+    #[error("No available version satisfies '{0}'")]
+    NoMatchingVersion(VersionReq),
+    #[error("Found {name} {version}, but downloading from a registry is not implemented yet")]
+    DownloadUnsupported { name: String, version: Version },
+    #[error("Package directory {} not found", .path.display())]
+    DirectoryNotFound { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("Failed to parse {MANIFEST_FILE}")]
+    ParseManifest(#[from] TomlError),
+    #[error("'dependencies' in {MANIFEST_FILE} is not a table")]
+    DependenciesNotTable,
+    #[error("Failed to parse the updated manifest")]
+    ParseUpdatedManifest(#[source] toml::de::Error),
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    #[error(transparent)]
+    Install(#[from] InstallError),
+}
 
 /// Get the registry URL from config
 fn get_registry_url() -> String {
@@ -17,55 +52,64 @@ fn get_registry_url() -> String {
 }
 
 /// Fetch available versions from registry
-async fn fetch_versions(package_name: &str, registry_url: &str) -> Result<Vec<VersionInfo>> {
+async fn fetch_versions(
+    package_name: &str,
+    registry_url: &str,
+) -> Result<Vec<VersionInfo>, AddError> {
     let url = format!("{registry_url}/packages/{package_name}/versions");
     let response = reqwest::get(&url)
         .await
         .and_then(|response| response.error_for_status())
-        .with_context(|| format!("Failed to fetch versions from {url}"))?;
+        .map_err(|source| AddError::FetchVersions { url, source })?;
 
     response
         .json::<VersionsResponse>()
         .await
         .map(|body| body.versions)
-        .context("Failed to parse versions response")
+        .map_err(AddError::ParseVersions)
 }
 
 /// Select the newest version that is not yanked and satisfies the requirement.
-fn select_version(available: &[VersionInfo], requirement: &VersionReq) -> Result<VersionInfo> {
+fn select_version(
+    available: &[VersionInfo],
+    requirement: &VersionReq,
+) -> Result<VersionInfo, AddError> {
     available
         .iter()
         .filter(|info| !info.yanked && requirement.matches(&info.version))
         .max_by(|a, b| a.version.cmp(&b.version))
         .cloned()
-        .ok_or_else(|| anyhow!("No available version satisfies '{requirement}'"))
+        .ok_or_else(|| AddError::NoMatchingVersion(requirement.clone()))
 }
 
 /// Handle the add command for a package in a registry
-pub async fn handle_add(package_name: &str, requirement: Option<&str>) -> Result<()> {
+pub async fn handle_add(package_name: &str, requirement: Option<&str>) -> Result<(), AddError> {
     validate_package_name(package_name)?;
-    let requirement = VersionReq::parse(requirement.unwrap_or("*"))
-        .context("Failed to parse the version requirement")?;
+    let requirement =
+        VersionReq::parse(requirement.unwrap_or("*")).map_err(AddError::Requirement)?;
     let versions = fetch_versions(package_name, &get_registry_url()).await?;
     let selected = select_version(&versions, &requirement)?;
 
     // TODO: Download and verify the package, then add it like a local dependency.
-    bail!(
-        "Found {package_name} {}, but downloading from a registry is not implemented yet",
-        selected.version
-    )
+    Err(AddError::DownloadUnsupported {
+        name: package_name.to_string(),
+        version: selected.version,
+    })
 }
 
 /// Handle the add command for a package in a local directory
-pub fn handle_add_path(package_name: &str, path: &Path) -> Result<()> {
+pub fn handle_add_path(package_name: &str, path: &Path) -> Result<(), AddError> {
     let project_root = find_project_root()?;
     let package_root = path
         .canonicalize()
-        .with_context(|| format!("Package directory {} not found", path.display()))?;
+        .map_err(|source| AddError::DirectoryNotFound {
+            path: path.to_path_buf(),
+            source,
+        })?;
 
     let manifest_path = project_root.join(MANIFEST_FILE);
     let current = fs::read_to_string(&manifest_path)
-        .with_context(|| format!("Failed to read {}", manifest_path.display()))?;
+        .map_err(FileError::at(FileOperation::Read, &manifest_path))?;
     let updated = with_path_dependency(
         &current,
         package_name,
@@ -73,10 +117,10 @@ pub fn handle_add_path(package_name: &str, path: &Path) -> Result<()> {
     )?;
 
     // Resolve before writing, so that a failure leaves the manifest as it was.
-    let manifest = toml::from_str(&updated).context("Failed to parse the updated manifest")?;
+    let manifest = toml::from_str(&updated).map_err(AddError::ParseUpdatedManifest)?;
     resolve(&project_root, &manifest)?;
     fs::write(&manifest_path, updated)
-        .with_context(|| format!("Failed to write {}", manifest_path.display()))?;
+        .map_err(FileError::at(FileOperation::Write, &manifest_path))?;
     install_project(&project_root)?;
 
     println!("Added {package_name} ({})", package_root.display());
@@ -84,15 +128,17 @@ pub fn handle_add_path(package_name: &str, path: &Path) -> Result<()> {
 }
 
 /// Set a path dependency in the text of a manifest, keeping its comments and formatting.
-fn with_path_dependency(manifest: &str, package_name: &str, path: &str) -> Result<String> {
-    let mut document = manifest
-        .parse::<DocumentMut>()
-        .context("Failed to parse mmmpm.toml")?;
+fn with_path_dependency(
+    manifest: &str,
+    package_name: &str,
+    path: &str,
+) -> Result<String, AddError> {
+    let mut document = manifest.parse::<DocumentMut>()?;
     let dependencies = document
         .entry("dependencies")
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .ok_or_else(|| anyhow!("'dependencies' in mmmpm.toml is not a table"))?;
+        .ok_or(AddError::DependenciesNotTable)?;
     dependencies.insert(
         package_name,
         value(InlineTable::from_iter([("path", path)])),
@@ -128,7 +174,7 @@ mod tests {
         };
         assert_eq!(select("^1.0").unwrap(), "1.10.0");
         assert_eq!(select("*").unwrap(), "2.0.0");
-        assert!(select("^3").is_err());
+        assert!(matches!(select("^3"), Err(AddError::NoMatchingVersion(_))));
     }
 
     #[test]
