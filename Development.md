@@ -151,7 +151,12 @@ cargo test -p mmmpm-common
 
 # Run with output
 cargo test -- --nocapture
+
+# Run the tests that need mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
+cargo test -p mmmpm-client -- --ignored
 ```
+
+GitHub Actions runs the checks in [.github/workflows/ci.yml](.github/workflows/ci.yml) on every push: formatting, clippy, all tests, and the tests that need mimium on Linux, and the client tests on Windows. The client tests run on macOS only for `main`.
 
 ### Database Migrations
 
