@@ -1,11 +1,30 @@
 //! mmmpm CLI client
 
-mod add;
-mod init;
-
-use add::handle_add;
 use clap::{Parser, Subcommand};
-use init::handle_init;
+use mmmpm_client::add::{handle_add, handle_add_path, AddError};
+use mmmpm_client::error::error_chain;
+use mmmpm_client::init::{handle_init, InitError};
+use mmmpm_client::install::{handle_install, InstallError};
+use mmmpm_client::play::{handle_play, PlayError};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use thiserror::Error;
+
+/// Failure of a command
+#[derive(Debug, Error)]
+enum CommandError {
+    #[error(transparent)]
+    Init(#[from] InitError),
+    #[error(transparent)]
+    Add(#[from] AddError),
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error(transparent)]
+    Play(#[from] PlayError),
+    #[error("Installing '{0}' from a registry is not implemented yet")]
+    RegistryInstallUnsupported(String),
+}
 
 #[derive(Parser)]
 #[command(name = "mmmpm")]
@@ -29,17 +48,28 @@ enum Commands {
         /// Version requirement (e.g., "^1.0.0", ">=2.0")
         #[arg(value_name = "SEMVER_REQ")]
         semver: Option<String>,
+        /// Use the package in this local directory
+        #[arg(long, conflicts_with = "semver")]
+        path: Option<PathBuf>,
     },
-    /// Install a package
+    /// Install the dependencies of the current project
     Install {
-        /// Work reference
-        work_ref: String,
+        /// Work reference (not implemented yet)
+        work_ref: Option<String>,
         /// Version requirement
         #[arg(short, long)]
         version: Option<String>,
         /// Registry URL
         #[arg(short, long)]
         registry: Option<String>,
+    },
+    /// Install the dependencies and play the current project with mimium
+    Play {
+        /// File to play instead of the entry file of the project
+        file: Option<PathBuf>,
+        /// Arguments passed to mimium-cli
+        #[arg(last = true)]
+        mimium_args: Vec<OsString>,
     },
     /// Verify a release, label release, or label state
     Verify {
@@ -87,37 +117,32 @@ enum LabelCommands {
 }
 
 #[tokio::main]
-async fn main() {
-    let cli = Cli::parse();
+async fn main() -> ExitCode {
+    run(Cli::parse().command).await.unwrap_or_else(|error| {
+        eprintln!("Error: {}", error_chain(&error));
+        ExitCode::FAILURE
+    })
+}
 
-    match cli.command {
-        Commands::Init { name } => {
-            if let Err(e) = handle_init(&name) {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
-            }
-        }
+async fn run(command: Commands) -> Result<ExitCode, CommandError> {
+    match command {
+        Commands::Init { name } => handle_init(&name)?,
         Commands::Add {
             package_name,
             semver,
-        } => {
-            if let Err(e) = handle_add(&package_name, semver.as_deref()).await {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
-            }
-        }
-        Commands::Install {
-            work_ref,
-            version,
-            registry,
-        } => {
-            println!("Installing work: {}", work_ref);
-            if let Some(ver) = version {
-                println!("  Version: {}", ver);
-            }
-            if let Some(reg) = registry {
-                println!("  Registry: {}", reg);
-            }
+            path,
+        } => match path {
+            Some(path) => handle_add_path(&package_name, &path)?,
+            None => handle_add(&package_name, semver.as_deref()).await?,
+        },
+        Commands::Install { work_ref, .. } => match work_ref {
+            Some(work_ref) => return Err(CommandError::RegistryInstallUnsupported(work_ref)),
+            None => handle_install()?,
+        },
+        Commands::Play { file, mimium_args } => {
+            let status = handle_play(file.as_deref(), &mimium_args)?;
+            let code = status.code().and_then(|code| u8::try_from(code).ok());
+            return Ok(code.map_or(ExitCode::FAILURE, ExitCode::from));
         }
         Commands::Verify { digest } => {
             println!("Verifying digest: {}", digest);
@@ -156,4 +181,5 @@ async fn main() {
             }
         },
     }
+    Ok(ExitCode::SUCCESS)
 }

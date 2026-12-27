@@ -36,7 +36,8 @@ This generates a `mmmpm.toml` manifest file with:
 - **author_email**: Your email (optional)
 - **license**: License identifier (defaults to MIT)
 - **type**: Package type - `library` (reusable) or `work` (standalone composition)
-- **dependencies**: Package dependencies with semantic version constraints
+- **entry**: File that dependents load (optional; defaults to `<module name>.mmm` for a library and `main.mmm` for a work)
+- **dependencies**: Package dependencies
 
 Example generated `mmmpm.toml`:
 ```toml
@@ -48,7 +49,10 @@ license = "MIT"
 type = "library"
 
 [dependencies]
-# Add dependencies here: package-name = "^1.0"
+# Package in a local directory
+my-filter = { path = "../my-filter" }
+# Package in a registry (not supported yet)
+# other-package = "^1.0"
 ```
 
 **Author resolution** (in order):
@@ -57,37 +61,65 @@ type = "library"
 3. Interactive prompt (saved to config for future use)
 
 ### Add a dependency
-Add a package from the registry to your project dependencies:
+Add a package in a local directory:
 
 ```bash
-mmmpm add <package-name>
-mmmpm add <package-name> "^1.0.0"  # with specific version requirement
+mmmpm add my-synth --path ../my-synth
+```
+
+This adds the package to `mmmpm.toml` and installs it. Adding a package from a registry (`mmmpm add <package-name> "^1.0"`) is not implemented yet.
+
+### Install the dependencies
+```bash
+mmmpm install
 ```
 
 This command:
-1. Fetches available versions from the registry (`/packages/<name>/versions`)
-2. Resolves the best matching version (latest by default, or matching the requirement)
-3. Downloads the package to `~/.mmmpm/caches/`
-4. Updates `mmmpm.toml` with the new dependency and version requirement
-5. Updates `mmmpm.lock` with the resolved version and checksum
-6. Creates a symlink in `mmmpm_packages/` pointing to the cached package
+1. Resolves direct and transitive dependencies. Each package name resolves to one package; different sources for one name are an error.
+2. Links the entry file of each package into `mmmpm_packages/`. Do not commit this directory.
+3. Writes the resolved packages to `mmmpm.lock`
 
-Version requirements follow common semver patterns:
-- `^1.2.3` - Caret: compatible with version (≥1.2.3, <2.0.0)
-- `>=2.0.0` - Greater than or equal
-- `~1.2.3` - Tilde: compatible with minor version (≥1.2.3, <1.3.0)
-- `1.2.3` - Default to caret (^1.2.3)
-
-### Install a package
+### Play a project
 ```bash
-mmmpm install <work-name>
+mmmpm play                    # play the entry file
+mmmpm play sketch.mmm         # play another file
+mmmpm play -- --backend vm    # pass options to mimium-cli
 ```
+
+This installs the dependencies and starts `mimium-cli` with `mmmpm_packages/` in `MIMIUM_LIB_PATH`. Set `MMMPM_MIMIUM_CLI` to use another mimium executable.
+
+### Use a package in mimium code
+Refer to a package by its name, with hyphens replaced by underscores:
+
+```rust
+use my_synth::*
+
+fn dsp(){
+    my_synth::voice(440.0)
+}
+```
+
+Package names cannot start with a number, and cannot be a mimium keyword or the name of a standard library module such as `filter`.
+
+Inside a package, load your own files with `mod`, not with `use` alone. Modules loaded only by `use` share one namespace for the whole program, so they can collide with a file of the same name in another package.
+
+```rust
+mod util
+
+pub fn voice(freq){
+    util::shape(freq)
+}
+```
+
+See [test-packages/local-deps](test-packages/local-deps) for a complete example.
 
 ## Contributing
 
 We welcome contributions! See [Development Guide](./Development.md) for environment setup, building from source, running tests, and code style.
 
 ## Roadmap
+
+The client comes first: local dependencies and `mmmpm play` (done), then git dependencies, then the registry milestones below.
 
 - M0 (scaffolding): workspace compiles; docker-compose for postgres + minio; basic server health endpoint
 - M1 (read-only registry): read endpoints for works/releases/labels/label-states/label-releases; store & query in postgres

@@ -8,5 +8,4 @@ repository.workspace = true
 
 [dependencies]
 mmmpm-common = { path = "../common" }
-anyhow = { workspace = true }
 ed25519-dalek = { workspace = true }
