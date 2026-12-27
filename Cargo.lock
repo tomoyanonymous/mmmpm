@@ -1597,6 +1597,7 @@ dependencies = [
  "reqwest",
  "semver",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

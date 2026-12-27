@@ -1,7 +1,8 @@
 //! Locating a project and reading its manifest
 
 use crate::error::{FileError, FileOperation};
-use mmmpm_common::PackageManifest;
+use mmmpm_common::{PackageLock, PackageManifest, LOCK_FORMAT_VERSION};
+use serde::de::DeserializeOwned;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +29,8 @@ pub enum ProjectError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
+    #[error("{LOCK_FILE} has the format version {0}, which this version of mmmpm does not know")]
+    UnknownLockVersion(u32),
 }
 
 /// Find the closest directory with a manifest, starting from the current directory.
@@ -44,7 +47,23 @@ pub fn find_project_root() -> Result<PathBuf, ProjectError> {
 
 /// Read the manifest of the package in `package_root`.
 pub fn read_manifest(package_root: &Path) -> Result<PackageManifest, ProjectError> {
-    let path = package_root.join(MANIFEST_FILE);
+    read_toml(package_root.join(MANIFEST_FILE))
+}
+
+/// Read the lock file of a project. A project without one has an empty lock.
+pub fn read_lock(project_root: &Path) -> Result<PackageLock, ProjectError> {
+    let path = project_root.join(LOCK_FILE);
+    if !path.exists() {
+        return Ok(PackageLock::default());
+    }
+    let lock: PackageLock = read_toml(path)?;
+    if lock.version != LOCK_FORMAT_VERSION {
+        return Err(ProjectError::UnknownLockVersion(lock.version));
+    }
+    Ok(lock)
+}
+
+fn read_toml<T: DeserializeOwned>(path: PathBuf) -> Result<T, ProjectError> {
     let content = fs::read_to_string(&path).map_err(FileError::at(FileOperation::Read, &path))?;
     toml::from_str(&content).map_err(|source| ProjectError::Parse {
         path,

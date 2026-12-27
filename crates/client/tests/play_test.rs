@@ -1,43 +1,11 @@
 //! Integration tests for path dependencies and the play command
 
+mod common;
+
+use common::{mmmpm, package, stderr_of_failure, write};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
 use tempfile::TempDir;
-
-fn write(path: PathBuf, content: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
-
-/// Write a package whose entry file is `<directory>.mmm`.
-fn package(workspace: &Path, directory: &str, name: &str, dependencies: &str) {
-    write(
-        workspace.join(directory).join("mmmpm.toml"),
-        &format!(
-            "name = \"{name}\"\nversion = \"0.1.0\"\nauthor = \"a\"\nlicense = \"MIT\"\ntype = \"library\"\nentry = \"{directory}.mmm\"\n\n[dependencies]\n{dependencies}"
-        ),
-    );
-    write(
-        workspace.join(directory).join(format!("{directory}.mmm")),
-        "pub fn value(){ 1.0 }\n",
-    );
-}
-
-fn mmmpm(directory: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_mmmpm"))
-        .args(args)
-        .current_dir(directory)
-        .env_remove("MIMIUM_LIB_PATH")
-        .envs(envs.iter().copied())
-        .output()
-        .unwrap()
-}
-
-fn stderr_of_failure(output: Output) -> String {
-    assert!(!output.status.success(), "command should fail");
-    String::from_utf8(output.stderr).unwrap()
-}
 
 #[test]
 fn install_links_transitive_packages_and_writes_lock() {

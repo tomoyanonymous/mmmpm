@@ -32,6 +32,15 @@ This document collects API proposals, data formats, canonical serialization, ver
 - One project uses one package per name, because mimium separates packages by module name only.
 - How a registry maps a short name to a Work ID is undecided.
 
+### Git dependencies
+- A dependency is the package at the root of a repository: `{ git = "<url>", tag = "<tag>" }` or `{ git = "<url>", rev = "<commit>" }`. Exactly one of `tag` and `rev` is required, and `rev` is a full hash. Branches are not accepted, because they move by design.
+- `mmmpm.lock` records the commit. A tag is looked up only when the lock has no commit for the same URL and tag. If dependencies select one commit in different ways, such as by two tags, the lock keeps all of them in `other_sources`.
+- The URL cannot be a relative path, because the lock file and the cache identify a repository by its URL. Use a `path` dependency instead.
+- A `path` dependency inside a git package has to stay in the repository. It is locked with the same commit and its `subdirectory`.
+- One commit is downloaded per package, without the history, to `~/.mmmpm/cache/git/<repository>/<commit>`.
+
+This follows [Cargo](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#specifying-dependencies-from-git-repositories), which also records the commit in its lock file. Cargo additionally accepts branches and short hashes.
+
 ## Label History
 
 A label is not one mutable row. It is a chain of immutable states:
@@ -157,6 +166,7 @@ Binary: `mmmpm`
 Commands:
 - `mmmpm init <package-name>`
 - `mmmpm add <package-name> --path <directory>`
+- `mmmpm add <package-name> --git <url> (--tag <tag> | --rev <commit>)`
 - `mmmpm install` (dependencies of the current project)
 - `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm install <work-ref> [--version <req>] [--registry <url>]`

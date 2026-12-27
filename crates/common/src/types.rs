@@ -1,8 +1,9 @@
 use crate::name::module_name;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use thiserror::Error;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkId {
@@ -34,13 +35,15 @@ impl std::fmt::Display for PackageType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     untagged,
-    expecting = "expected a version requirement such as \"^1.0\" or a table such as { path = \"../my-synth\" }"
+    expecting = "expected a version requirement such as \"^1.0\" or a table such as { path = \"../my-synth\" } or { git = \"https://...\", tag = \"v1.0.0\" }"
 )]
 pub enum Dependency {
     /// Package from a registry: `name = "^1.0"`
     Registry(VersionReq),
     /// Package in a local directory: `name = { path = "../name" }`
     Path(PathDependency),
+    /// Package in a git repository: `name = { git = "https://...", tag = "v1.0.0" }`
+    Git(GitDependency),
 }
 
 /// Dependency on a package in a local directory
@@ -52,6 +55,71 @@ pub struct PathDependency {
     /// Requirement that the version of the package in `path` has to satisfy
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<VersionReq>,
+}
+
+/// Dependency on the package at the root of a git repository
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitDependency {
+    /// URL of the repository, in any form that git accepts
+    pub git: String,
+    /// Tag to use. Excludes `rev`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// Full hash of the commit to use. Excludes `tag`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+    /// Requirement that the version of the package has to satisfy
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionReq>,
+}
+
+impl GitDependency {
+    /// The one reference that the dependency declares.
+    pub fn reference(&self) -> Result<GitReference, GitReferenceError> {
+        match (&self.tag, &self.rev) {
+            (Some(tag), None) => Ok(GitReference::Tag(tag.clone())),
+            (None, Some(rev)) if is_commit_hash(rev) => {
+                Ok(GitReference::Rev(rev.to_ascii_lowercase()))
+            }
+            (None, Some(rev)) => Err(GitReferenceError::IncompleteHash(rev.clone())),
+            _ => Err(GitReferenceError::NotExactlyOne),
+        }
+    }
+}
+
+/// Reason why a git dependency does not select a commit
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum GitReferenceError {
+    #[error("A git dependency needs either 'tag' or 'rev'")]
+    NotExactlyOne,
+    #[error("'rev' must be a full commit hash with {COMMIT_HASH_LENGTH} digits, not '{0}'")]
+    IncompleteHash(String),
+}
+
+/// Reference that selects a commit in a git repository
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitReference {
+    /// Tag name
+    Tag(String),
+    /// Full commit hash in lowercase
+    Rev(String),
+}
+
+impl std::fmt::Display for GitReference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GitReference::Tag(tag) => write!(f, "tag={tag}"),
+            GitReference::Rev(rev) => write!(f, "rev={rev}"),
+        }
+    }
+}
+
+/// Number of hexadecimal digits in a full commit hash
+const COMMIT_HASH_LENGTH: usize = 40;
+
+fn is_commit_hash(text: &str) -> bool {
+    text.len() == COMMIT_HASH_LENGTH && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Package manifest structure for mmmpm.toml
@@ -138,8 +206,18 @@ pub const LOCK_FORMAT_VERSION: u32 = 1;
 pub struct LockedPackage {
     pub name: String,
     pub version: Version,
-    /// Where the package comes from, e.g. `path+../my-synth` (relative to the lock file)
+    /// Where the package comes from: `path+../my-synth` (relative to the lock file) or
+    /// `git+https://example.com/my-synth.git?tag=v1.0.0`
     pub source: String,
+    /// Other git sources that dependencies use for the same commit, e.g. a second tag
+    #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
+    pub other_sources: BTreeSet<String>,
+    /// Commit of a git source
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Directory of the package in the repository of a git source, if it is not the root
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subdirectory: Option<String>,
 }
 
 /// Package lock file (mmmpm.lock)
@@ -150,6 +228,26 @@ pub struct PackageLock {
     /// Every direct and transitive dependency, sorted by name
     #[serde(rename = "package", skip_serializing_if = "Vec::is_empty", default)]
     pub packages: Vec<LockedPackage>,
+}
+
+impl PackageLock {
+    /// Commit recorded for a git source.
+    pub fn commit_of(&self, source: &str) -> Option<&str> {
+        self.packages
+            .iter()
+            .filter(|package| package.source == source || package.other_sources.contains(source))
+            .find_map(|package| package.commit.as_deref())
+            .filter(|commit| is_commit_hash(commit))
+    }
+}
+
+impl Default for PackageLock {
+    fn default() -> Self {
+        PackageLock {
+            version: LOCK_FORMAT_VERSION,
+            packages: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -177,6 +275,38 @@ mod tests {
                 path: "../b".into(),
                 version: None
             })
+        );
+    }
+
+    #[test]
+    fn git_dependency_needs_one_exact_reference() {
+        let reference = |fields: &str| {
+            let parsed = manifest(&format!(
+                "type = \"library\"\n[dependencies]\nb = {{ git = \"u\"{fields} }}\n"
+            ))
+            .unwrap();
+            match &parsed.dependencies["b"] {
+                Dependency::Git(git) => git.reference(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            reference(", tag = \"v1\""),
+            Ok(GitReference::Tag("v1".to_string()))
+        );
+        assert_eq!(
+            reference(&format!(", rev = \"{}\"", hash.to_uppercase())),
+            Ok(GitReference::Rev(hash.to_string()))
+        );
+        assert_eq!(reference(""), Err(GitReferenceError::NotExactlyOne));
+        assert_eq!(
+            reference(&format!(", tag = \"v1\", rev = \"{hash}\"")),
+            Err(GitReferenceError::NotExactlyOne)
+        );
+        assert_eq!(
+            reference(", rev = \"0123456\""),
+            Err(GitReferenceError::IncompleteHash("0123456".to_string()))
         );
     }
 

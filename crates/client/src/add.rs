@@ -1,10 +1,12 @@
 //! Adding dependencies to a project
 
 use crate::error::{FileError, FileOperation};
-use crate::install::{install_project, InstallError};
+use crate::install::{install_resolution, InstallError};
 use crate::project::{find_project_root, relative_path, ProjectError, MANIFEST_FILE};
 use crate::resolve::{resolve, ResolveError};
-use mmmpm_common::{validate_package_name, PackageNameError, VersionInfo, VersionsResponse};
+use mmmpm_common::{
+    validate_package_name, GitReference, PackageNameError, VersionInfo, VersionsResponse,
+};
 use semver::{Version, VersionReq};
 use std::fs;
 use std::io;
@@ -106,32 +108,56 @@ pub fn handle_add_path(package_name: &str, path: &Path) -> Result<(), AddError> 
             path: path.to_path_buf(),
             source,
         })?;
+    let path = relative_path(&project_root, &package_root);
+    add_dependency(&project_root, package_name, &[("path", &path)])
+}
 
+/// Handle the add command for a package in a git repository
+pub fn handle_add_git(
+    package_name: &str,
+    url: &str,
+    reference: &GitReference,
+) -> Result<(), AddError> {
+    let (key, name) = match reference {
+        GitReference::Tag(tag) => ("tag", tag),
+        GitReference::Rev(rev) => ("rev", rev),
+    };
+    add_dependency(
+        &find_project_root()?,
+        package_name,
+        &[("git", url), (key, name)],
+    )
+}
+
+fn add_dependency(
+    project_root: &Path,
+    package_name: &str,
+    fields: &[(&str, &str)],
+) -> Result<(), AddError> {
     let manifest_path = project_root.join(MANIFEST_FILE);
     let current = fs::read_to_string(&manifest_path)
         .map_err(FileError::at(FileOperation::Read, &manifest_path))?;
-    let updated = with_path_dependency(
-        &current,
-        package_name,
-        &relative_path(&project_root, &package_root),
-    )?;
+    let updated = with_dependency(&current, package_name, fields)?;
 
     // Resolve before writing, so that a failure leaves the manifest as it was.
     let manifest = toml::from_str(&updated).map_err(AddError::ParseUpdatedManifest)?;
-    resolve(&project_root, &manifest)?;
+    let resolution = resolve(project_root, &manifest)?;
     fs::write(&manifest_path, updated)
         .map_err(FileError::at(FileOperation::Write, &manifest_path))?;
-    install_project(&project_root)?;
+    install_resolution(project_root, &resolution)?;
 
-    println!("Added {package_name} ({})", package_root.display());
+    println!(
+        "Added {package_name} ({})",
+        resolution[package_name].location()
+    );
     Ok(())
 }
 
-/// Set a path dependency in the text of a manifest, keeping its comments and formatting.
-fn with_path_dependency(
+/// Set a dependency in the text of a manifest, keeping its comments and formatting.
+fn with_dependency(
     manifest: &str,
     package_name: &str,
-    path: &str,
+    fields: &[(&str, &str)],
 ) -> Result<String, AddError> {
     let mut document = manifest.parse::<DocumentMut>()?;
     let dependencies = document
@@ -141,7 +167,7 @@ fn with_path_dependency(
         .ok_or(AddError::DependenciesNotTable)?;
     dependencies.insert(
         package_name,
-        value(InlineTable::from_iter([("path", path)])),
+        value(InlineTable::from_iter(fields.iter().copied())),
     );
     Ok(document.to_string())
 }
@@ -179,10 +205,10 @@ mod tests {
 
     #[test]
     fn path_dependency_keeps_comments() {
-        let updated = with_path_dependency(
+        let updated = with_dependency(
             "name = \"app\" # title\n\n[dependencies]\n# local\na = { path = \"../a\" }\n",
             "b",
-            "../b",
+            &[("path", "../b")],
         )
         .unwrap();
         assert_eq!(

@@ -1,11 +1,12 @@
 //! mmmpm CLI client
 
 use clap::{Parser, Subcommand};
-use mmmpm_client::add::{handle_add, handle_add_path, AddError};
+use mmmpm_client::add::{handle_add, handle_add_git, handle_add_path, AddError};
 use mmmpm_client::error::error_chain;
 use mmmpm_client::init::{handle_init, InitError};
 use mmmpm_client::install::{handle_install, InstallError};
 use mmmpm_client::play::{handle_play, PlayError};
+use mmmpm_common::{GitDependency, GitReferenceError};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -22,6 +23,8 @@ enum CommandError {
     Install(#[from] InstallError),
     #[error(transparent)]
     Play(#[from] PlayError),
+    #[error(transparent)]
+    GitReference(#[from] GitReferenceError),
     #[error("Installing '{0}' from a registry is not implemented yet")]
     RegistryInstallUnsupported(String),
 }
@@ -51,6 +54,15 @@ enum Commands {
         /// Use the package in this local directory
         #[arg(long, conflicts_with = "semver")]
         path: Option<PathBuf>,
+        /// Use the package at the root of this git repository
+        #[arg(long, value_name = "URL", conflicts_with_all = ["semver", "path"])]
+        git: Option<String>,
+        /// Tag in the git repository
+        #[arg(long, requires = "git")]
+        tag: Option<String>,
+        /// Full commit hash in the git repository
+        #[arg(long, requires = "git")]
+        rev: Option<String>,
     },
     /// Install the dependencies of the current project
     Install {
@@ -131,9 +143,21 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             package_name,
             semver,
             path,
-        } => match path {
-            Some(path) => handle_add_path(&package_name, &path)?,
-            None => handle_add(&package_name, semver.as_deref()).await?,
+            git,
+            tag,
+            rev,
+        } => match (path, git) {
+            (Some(path), _) => handle_add_path(&package_name, &path)?,
+            (None, Some(git)) => {
+                let dependency = GitDependency {
+                    git,
+                    tag,
+                    rev,
+                    version: None,
+                };
+                handle_add_git(&package_name, &dependency.git, &dependency.reference()?)?
+            }
+            (None, None) => handle_add(&package_name, semver.as_deref()).await?,
         },
         Commands::Install { work_ref, .. } => match work_ref {
             Some(work_ref) => return Err(CommandError::RegistryInstallUnsupported(work_ref)),
