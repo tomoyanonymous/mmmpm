@@ -1,0 +1,9 @@
+name = "song"
+version = "0.1.0"
+author = "mmmpm contributors"
+license = "MIT"
+type = "work"
+
+[dependencies]
+high-synth = { path = "../high-synth" }
+low-synth = { path = "../low-synth" }

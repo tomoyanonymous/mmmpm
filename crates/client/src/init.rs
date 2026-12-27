@@ -1,29 +1,11 @@
 //! Package initialization functionality
 
 use anyhow::{anyhow, Context, Result};
-use mmmpm_common::PackageManifest;
+use mmmpm_common::{validate_package_name, PackageManifest};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
-
-/// Validate package name format: lowercase letters, numbers, hyphens, underscores
-pub fn validate_package_name(name: &str) -> Result<()> {
-    if name.is_empty() {
-        return Err(anyhow!("Package name cannot be empty"));
-    }
-
-    let valid_chars = name
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if !valid_chars {
-        return Err(anyhow!(
-            "Package name must contain only lowercase letters, numbers, hyphens, and underscores"
-        ));
-    }
-
-    Ok(())
-}
 
 /// Get or create .mmmpm config directory
 fn get_mmmpm_dir() -> Result<std::path::PathBuf> {
@@ -208,56 +190,4 @@ pub fn handle_init(package_name: &str) -> Result<()> {
     println!("Created mmmpm.toml for package: {package_name}");
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_validate_package_name_valid() {
-        assert!(validate_package_name("my-package").is_ok());
-        assert!(validate_package_name("my_package").is_ok());
-        assert!(validate_package_name("my-package_123").is_ok());
-        assert!(validate_package_name("a").is_ok());
-        assert!(validate_package_name("b_c-d1").is_ok());
-    }
-
-    #[test]
-    fn test_validate_package_name_uppercase() {
-        let result = validate_package_name("My-Package");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("lowercase"));
-    }
-
-    #[test]
-    fn test_validate_package_name_with_spaces() {
-        let result = validate_package_name("my package");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_validate_package_name_with_special_chars() {
-        let result = validate_package_name("my@package");
-        assert!(result.is_err());
-
-        let result = validate_package_name("my.package");
-        assert!(result.is_err());
-
-        let result = validate_package_name("my/package");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_validate_package_name_empty() {
-        let result = validate_package_name("");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("empty"));
-    }
-
-    #[test]
-    fn test_validate_package_name_numbers() {
-        assert!(validate_package_name("package123").is_ok());
-        assert!(validate_package_name("123package").is_ok());
-    }
 }

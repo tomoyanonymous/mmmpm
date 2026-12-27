@@ -1602,10 +1602,12 @@ dependencies = [
  "dirs",
  "mmmpm-common",
  "reqwest",
+ "semver",
  "serde",
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit 0.22.27",
  "url",
 ]
 
@@ -1615,10 +1617,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
+ "toml",
 ]
 
 [[package]]
@@ -2493,6 +2497,10 @@ name = "semver"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d767eb0aabc880b29956c35734170f26ed551a859dbd361d140cdbeca61ab1e2"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "serde"

@@ -1,0 +1,6 @@
+use low_synth::*
+use high_synth::*
+
+fn dsp(){
+    (low_synth::level(), high_synth::level())
+}

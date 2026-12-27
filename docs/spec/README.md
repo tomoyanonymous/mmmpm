@@ -26,6 +26,12 @@ This document collects API proposals, data formats, canonical serialization, ver
 - MVP: keep user model minimal; accept signed updates from label root key(s).
 - Later: add roles (Owner/Maintainer/Editor/Billing) tied to user accounts.
 
+### Package names
+- Users write short names in `mmmpm.toml` and in mimium code. A name never contains the author key.
+- In mimium code, hyphens become underscores (`my-synth` is `my_synth`).
+- One project uses one package per name, because mimium separates packages by module name only.
+- How a registry maps a short name to a Work ID is undecided.
+
 ## Label History
 
 A label is not one mutable row. It is a chain of immutable states:
@@ -150,6 +156,9 @@ Binary: `mmmpm`
 
 Commands:
 - `mmmpm init <package-name>`
+- `mmmpm add <package-name> --path <directory>`
+- `mmmpm install` (dependencies of the current project)
+- `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm install <work-ref> [--version <req>] [--registry <url>]`
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)

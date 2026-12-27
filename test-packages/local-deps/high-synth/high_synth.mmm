@@ -1,0 +1,6 @@
+// The other package has a module with the same name.
+mod util
+
+pub fn level(){
+    util::value()
+}
