@@ -18,8 +18,8 @@
 ### Crypto / Encoding
 - Signatures: Ed25519
 - Digests: SHA-256
-- Payload encoding: JSON for MVP (optionally CBOR later)
-- Canonicalization: use deterministic serialization (e.g., `serde_json::to_vec` with stable ordering policy OR define a canonical JSON scheme). Prefer CBOR for canonicality if easy.
+- Payload encoding: JSON
+- Signing: DSSE envelopes that carry the signed bytes, so no canonical form is needed ([ADR-0001](docs/adr/0001-signed-payloads.md))
 
 
 ## Prerequisites

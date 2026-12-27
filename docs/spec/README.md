@@ -1,12 +1,12 @@
 # Protocol & API Specification
 
-This document collects API proposals, data formats, canonical serialization, verification rules, and storage model for mmmpm.
+This document collects API proposals, data formats, signatures, verification rules, and storage model for mmmpm.
 
 ## Core Data Model (Concepts)
 
 ### Work / Release (author-signed)
-- Work ID: (author_pubkey, work_name)
-- Release: immutable object addressed by `release_digest` (sha256 of canonical bytes).
+- Work ID: (registry, work_name). The name record of the registry lists the keys of the author.
+- Release: immutable object addressed by `release_digest` (sha256 of the signed payload bytes).
 - Release includes:
 	- version (semver-like)
 	- dependencies
@@ -30,7 +30,7 @@ This document collects API proposals, data formats, canonical serialization, ver
 - Users write short names in `mmmpm.toml` and in mimium code. A name never contains the author key.
 - In mimium code, hyphens become underscores (`my-synth` is `my_synth`).
 - One project uses one package per name, because mimium separates packages by module name only.
-- How a registry maps a short name to a Work ID is undecided.
+- In a registry, a name belongs to the first author who publishes it. A chain of signed name records lists the keys of the owner, and `mmmpm.lock` pins the owner. See [ADR-0005](../adr/0005-package-name-ownership.md).
 
 ### Git dependencies
 - A dependency is the package at the root of a repository: `{ git = "<url>", tag = "<tag>" }` or `{ git = "<url>", rev = "<commit>" }`. Exactly one of `tag` and `rev` is required, and `rev` is a full hash. Branches are not accepted, because they move by design.
@@ -68,7 +68,8 @@ Do NOT store large blobs inside DB.
 Base path: `/v1`
 
 ### Public read endpoints
-- `GET /v1/works/{author_pubkey}/{name}` → list of releases (version, release_digest, created_at)
+- `GET /v1/works/{name}` → list of releases (version, release_digest, created_at, yanked) + digest of the latest name record
+- `GET /v1/works/{name}/records` → chain of name records with their signatures
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
@@ -78,27 +79,39 @@ Base path: `/v1`
 ### Write endpoints (MVP: signed payload submission)
 All write endpoints accept payload + signature; server verifies against registered keysets.
 
-- `POST /v1/publish/release` → `ReleaseEnvelope { release_payload, author_signature }`
-- `POST /v1/publish/label-state` → `LabelStateEnvelope { label_state_payload, label_signature }`
-- `POST /v1/publish/label-release` → `LabelReleaseEnvelope { label_release_payload, label_signature }`
+- `POST /v1/publish/name-record` → `Envelope` of a NameRecordPayload (claims a name, or rotates its keys)
+- `POST /v1/publish/release` → `Envelope` of a ReleasePayload
+- `POST /v1/publish/label-state` → `Envelope` of a LabelStatePayload
+- `POST /v1/publish/label-release` → `Envelope` of a LabelReleasePayload
 - `POST /v1/blobs/initiate` → pre-signed upload URL(s) for MinIO/S3 (optional in MVP)
 
 Security notes:
 - MVP can require an API token for publish endpoints, but correctness must rely on signature verification.
 - Reads should be cacheable (ETag). Any digest-addressed resource should be immutable and long-cache.
 
-## Canonical Payload Formats (MVP JSON)
+## Payload Formats (MVP JSON)
+
+Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
+
+### NameRecordPayload (owner-signed)
+- `schema_version: "name/v1"`
+- `registry: "https://registry.mimium.org"`
+- `name: "my-synth"`
+- `keys: [pubkey]`
+- `previous?: digest`
+- `reset?: true` (new owner set by the registry after all keys were lost)
+- `created_at: RFC3339`
 
 ### ReleasePayload (author-signed)
 Fields (draft):
 - `schema_version: "release/v1"`
-- `work: { author_pubkey, name }`
+- `name: "my-synth"`
+- `name_record: digest` (record whose key signs the release)
 - `version: "1.2.3"`
 - `created_at: RFC3339`
-- `dependencies: [ { work: {author_pubkey, name}, version_req } ]`
+- `dependencies: [ { name, version_req } ]` (in the same registry)
 - `artifacts: [ { kind, digest, size, media_type, urls[]? } ]`
 - `metadata: { title?, description?, tags?, bpm?, duration?, demo_urls? }`
-Signature covers the canonical bytes of ReleasePayload.
 
 ### LabelReleasePayload (label-signed curation)
 - `schema_version: "label_release/v1"`
@@ -109,7 +122,7 @@ Signature covers the canonical bytes of ReleasePayload.
 - `notes?`
 - `prev_label_release_digest?` (optional; sometimes useful)
 LabelEntry:
-- `work: { author_pubkey, name }`
+- `name` (in the registry of the label)
 - `version_req?` OR `release_digest?` (allow both but at least one)
 - `role: "primary" | "compilation" | "reissue" | ...`
 - `position: int`
@@ -128,8 +141,8 @@ LabelEntry:
 
 ### Works
 - Verify author_signature over ReleasePayload
-- Work ID is derived from payload.work
-- Server indexes only if signature is valid
+- The signing key has to be in the name record that the release refers to, and that record in the chain of the name
+- Server indexes only if signature is valid and the name record is the latest one
 
 ### Labels
 - Verify label signature over LabelStatePayload / LabelReleasePayload
@@ -145,12 +158,13 @@ LabelEntry:
 Use SQLx migrations.
 
 Tables (high-level):
-- `works(id, author_pubkey, name, created_at, UNIQUE(author_pubkey, name))`
-- `releases(digest PK, work_id FK, version, payload_json, author_signature, created_at)`
+- `works(id, name, module_name UNIQUE, latest_record_digest FK, created_at)`
+- `name_records(digest PK, work_id FK, prev_digest, payload, signatures, created_at)`
+- `releases(digest PK, work_id FK, version, payload, signatures, yanked, created_at)`
 - `labels(pubkey PK, created_at)`
-- `label_states(digest PK, label_pubkey FK, prev_digest, payload_json, signature, issued_at)`
-- `label_releases(digest PK, label_pubkey FK, payload_json, signature, issued_at)`
-- `label_release_entries(id PK, label_release_digest FK, author_pubkey, work_name, version_req, release_digest, role, position, note)`
+- `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`
+- `label_releases(digest PK, label_pubkey FK, payload, signatures, issued_at)`
+- `label_release_entries(id PK, label_release_digest FK, work_name, version_req, release_digest, role, position, note)`
 - `blobs(digest PK, size, media_type, storage_key, created_at)`
 
 Indexes:
