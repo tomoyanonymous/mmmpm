@@ -1,6 +1,6 @@
 # ADR-0005: Package name ownership
 
-- Status: Accepted (first come, owner pinned in the lock file). The record format, rotation and recovery are proposed.
+- Status: Accepted
 - Date: 2026-12-27
 
 ## Context

@@ -19,7 +19,7 @@
 - Signatures: Ed25519
 - Digests: SHA-256
 - Payload encoding: JSON
-- Signing: DSSE envelopes that carry the signed bytes, so no canonical form is needed (proposed in [ADR-0001](docs/adr/0001-signed-payloads.md))
+- Signing: DSSE envelopes that carry the signed bytes, so no canonical form is needed ([ADR-0001](docs/adr/0001-signed-payloads.md))
 
 
 ## Prerequisites
