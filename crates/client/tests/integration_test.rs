@@ -1,9 +1,8 @@
 //! Integration tests for mmmpm init command
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use tempfile::TempDir;
 
 /// Get the path to the built mmmpm binary
@@ -16,10 +15,23 @@ fn get_mmmpm_binary() -> String {
     })
 }
 
+/// Command for mmmpm with an author in the git config, so that init does not ask for one
+fn mmmpm_with_author() -> Command {
+    let mut command = Command::new(get_mmmpm_binary());
+    command.envs([
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "user.name"),
+        ("GIT_CONFIG_VALUE_0", "Test Author"),
+        ("GIT_CONFIG_KEY_1", "user.email"),
+        ("GIT_CONFIG_VALUE_1", "author@example.com"),
+    ]);
+    command
+}
+
 /// Run mmmpm init command in a temporary directory
 fn run_init(package_name: &str) -> (TempDir, std::process::Output) {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
-    let output = Command::new(get_mmmpm_binary())
+    let output = mmmpm_with_author()
         .arg("init")
         .arg(package_name)
         .current_dir(temp_dir.path())
@@ -83,7 +95,7 @@ fn test_init_fails_if_file_exists() {
         .expect("Failed to create existing mmmpm.toml");
 
     // Try to run init
-    let output = Command::new(get_mmmpm_binary())
+    let output = mmmpm_with_author()
         .arg("init")
         .arg("new-package")
         .current_dir(temp_dir.path())
@@ -143,7 +155,7 @@ fn test_init_valid_package_names() {
 fn test_init_rejects_uppercase_letters() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
 
-    let output = Command::new(get_mmmpm_binary())
+    let output = mmmpm_with_author()
         .arg("init")
         .arg("MyPackage")
         .current_dir(temp_dir.path())
@@ -166,7 +178,7 @@ fn test_init_rejects_uppercase_letters() {
 fn test_init_rejects_spaces() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
 
-    let output = Command::new(get_mmmpm_binary())
+    let output = mmmpm_with_author()
         .arg("init")
         .arg("my package")
         .current_dir(temp_dir.path())
@@ -183,7 +195,7 @@ fn test_init_rejects_special_characters() {
     for name in invalid_names {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
 
-        let output = Command::new(get_mmmpm_binary())
+        let output = mmmpm_with_author()
             .arg("init")
             .arg(name)
             .current_dir(temp_dir.path())
@@ -202,7 +214,7 @@ fn test_init_rejects_special_characters() {
 fn test_init_rejects_empty_name() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
 
-    let output = Command::new(get_mmmpm_binary())
+    let output = mmmpm_with_author()
         .arg("init")
         .arg("")
         .current_dir(temp_dir.path())
@@ -274,6 +286,9 @@ fn test_init_multiple_packages_different_dirs() {
 #[cfg(unix)]
 #[test]
 fn test_init_asks_for_author_once() {
+    use std::io::Write;
+    use std::process::Stdio;
+
     let home = TempDir::new().unwrap();
     let init = |answers: &str| {
         let project = TempDir::new().unwrap();
