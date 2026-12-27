@@ -148,6 +148,11 @@ fn add_git_updates_manifest_only_on_success() {
         assert_eq!(read(&manifest), before);
     });
 
+    let wrong_url = format!("{url}-missing");
+    let error =
+        stderr_of_failure(workspace.run(&["add", "synth", "--git", &wrong_url, "--tag", "v1"]));
+    assert!(error.contains("Either the URL is wrong"), "{error}");
+
     let output = workspace.run(&["add", "synth", "--git", &url, "--rev", &commit]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(

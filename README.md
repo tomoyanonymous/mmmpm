@@ -76,7 +76,7 @@ mmmpm add my-reverb --git https://github.com/someone/my-reverb --tag v1.0.0
 mmmpm add my-reverb --git https://github.com/someone/my-reverb --rev <commit hash>
 ```
 
-Both add the package to `mmmpm.toml` and install it. mmmpm runs your `git`, so private repositories work with the credentials that git already uses. Submodules are not downloaded.
+Both add the package to `mmmpm.toml` and install it. mmmpm runs your `git`, so private repositories work with the credentials that git already uses. mmmpm does not ask for a user name or password, and other people need their own access to install such a package. Submodules are not downloaded.
 
 Adding a package from a registry (`mmmpm add <package-name> "^1.0"`) is not implemented yet.
 

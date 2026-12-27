@@ -18,6 +18,20 @@ const CACHE_DIR_ENV: &str = "MMMPM_CACHE_DIR";
 /// Bytes of the URL hash used in the name of a checkout directory
 const URL_HASH_BYTES: usize = 8;
 
+/// Parts of git messages for a repository that is missing or that the user cannot access.
+///
+/// Hosts such as GitHub answer the same in both cases, to keep private repositories secret.
+const UNREADABLE_REPOSITORY_MESSAGES: [&str; 8] = [
+    "could not read Username",
+    "could not read Password",
+    "Authentication failed",
+    "Permission denied",
+    "Repository not found",
+    "' not found",
+    "returned error: 403",
+    "does not appear to be a git repository",
+];
+
 /// Failure to get a package from a git repository
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -27,6 +41,11 @@ pub enum GitError {
     GitNotFound,
     #[error("Failed to run git")]
     Run(#[source] io::Error),
+    #[error(
+        "Could not read the repository {url}. Either the URL is wrong, or the repository is \
+         private and git has no access to it (git: {message})"
+    )]
+    UnreadableRepository { url: String, message: String },
     #[error("git {command} failed for {url}: {message}")]
     Command {
         command: &'static str,
@@ -138,6 +157,10 @@ fn run_git<G: AsRef<OsStr>, S: AsRef<OsStr>>(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        // Fail at once instead of asking for a user name, which would hide a wrong URL.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // `command_error` reads the messages, so they must not be translated.
+        .env("LC_ALL", "C")
         .args([
             "-c",
             "core.autocrlf=false",
@@ -153,13 +176,27 @@ fn run_git<G: AsRef<OsStr>, S: AsRef<OsStr>>(
             _ => GitError::Run(source),
         })?;
     if !output.status.success() {
-        return Err(GitError::Command {
-            command,
-            url: url.to_string(),
-            message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        });
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(command_error(command, url, message.trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn command_error(command: &'static str, url: &str, message: &str) -> GitError {
+    let url = url.to_string();
+    let is_unreadable = UNREADABLE_REPOSITORY_MESSAGES
+        .iter()
+        .any(|part| message.contains(part));
+    let message = message.to_string();
+    if is_unreadable {
+        GitError::UnreadableRepository { url, message }
+    } else {
+        GitError::Command {
+            command,
+            url,
+            message,
+        }
+    }
 }
 
 fn cache_dir() -> Result<PathBuf, GitError> {
@@ -199,5 +236,27 @@ mod tests {
         assert!(first.starts_with("my-synth-"), "{first}");
         assert_ne!(first, repository_key("https://example.com/b/my-synth.git"));
         assert!(repository_key("https://example.com/..").starts_with('-'));
+    }
+
+    #[test]
+    fn only_access_errors_suggest_a_private_repository() {
+        let suggests_private = |message: &str| {
+            command_error("ls-remote", "u", message)
+                .to_string()
+                .contains("private")
+        };
+        [
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found",
+            "git@github.com: Permission denied (publickey).",
+        ]
+        .iter()
+        .for_each(|message| assert!(suggests_private(message), "{message}"));
+        [
+            "fatal: unable to access 'https://x/': Could not resolve host: x",
+            "fatal: remote error: upload-pack: not our ref 00",
+        ]
+        .iter()
+        .for_each(|message| assert!(!suggests_private(message), "{message}"));
     }
 }
