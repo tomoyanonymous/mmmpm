@@ -17,6 +17,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
+object_store = { version = "0.14.3", features = ["aws"] }
+actix-multipart = { version = "0.8.12", default-features = false }
+tempfile = "3.27.0"
+futures-util = "0.3.34"
+bytes = "1"
+url = "2"
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }

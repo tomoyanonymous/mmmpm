@@ -1,11 +1,11 @@
 # ADR-0003: Storage and upload of artifacts
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context
 
-A release names its files, such as the package archive, by their SHA-256 digest and size. The registry has to receive these files, keep them, and hand them out. The server currently accepts a release without its files. Because a version can be published only once, such a release would be broken forever.
+A release names its files, such as the package archive, by their SHA-256 digest and size. The registry has to receive these files, keep them, and hand them out. Because a version can be published only once, a release without its files would be broken forever.
 
 Packages of mimium are mostly small source files, but an asset can be a recording of many megabytes.
 
@@ -34,7 +34,7 @@ The signed sizes are limited to 10 MiB for the package archive, [like on crates.
 
 ### Storage
 
-The server uses the [`object_store`](https://docs.rs/object_store/latest/object_store/) crate, which has one interface for S3-compatible services, local directories, and memory. A local directory is the default, so a small registry and the tests need no further service. MinIO is no longer necessary for development.
+The server uses the [`object_store`](https://docs.rs/object_store/latest/object_store/) crate, which has one interface for S3-compatible services, local directories, and memory. A local directory is the default, so a small registry and the tests need no further service. MinIO is only necessary to try the S3 interface.
 
 ## Alternatives
 

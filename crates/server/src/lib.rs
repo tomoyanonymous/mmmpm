@@ -7,7 +7,11 @@ mod entity;
 mod error;
 mod registry;
 mod routes;
+mod storage;
+mod upload;
 
 pub use error::{with_sources, RegistryError};
 pub use registry::{Registry, Stored};
 pub use routes::configure;
+pub use storage::{Storage, StorageError};
+pub use upload::{Limits, ReceivedFiles};
