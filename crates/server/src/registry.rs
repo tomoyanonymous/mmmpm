@@ -9,6 +9,7 @@ use mmmpm_common::dsse::{Envelope, OpenedEnvelope};
 use mmmpm_common::name_record::{NameHistory, NameRecord};
 use mmmpm_common::release::{Release, VerifiedRelease};
 use mmmpm_common::{module_name, validate_package_name};
+use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbConn,
@@ -70,29 +71,34 @@ impl Registry {
                 existing: work.name,
             });
         }
-        let stored = name_records(&transaction, work.id).await?;
-        if stored.iter().any(|row| row.digest == digest.to_string()) {
+        if name_record::Entity::find_by_id(digest.to_string())
+            .one(&transaction)
+            .await?
+            .is_some()
+        {
             return Ok(Stored::Before(digest));
         }
-        if let Some(last) = stored.last() {
-            let latest = parse_digest(&last.digest)?;
-            match record.previous {
-                None => return Err(RegistryError::NameTaken(record.name)),
-                Some(previous) if previous != latest => {
-                    return Err(RegistryError::RecordNotLatest {
-                        name: record.name,
-                        latest,
-                    })
-                }
-                Some(_) => {}
+        let position = match latest_record(&transaction, work.id).await? {
+            None => {
+                NameHistory::verify(&self.url, &record.name, std::slice::from_ref(envelope))?;
+                0
             }
-        }
-        let position = stored.last().map_or(0, |last| last.position + 1);
-        let chain: Vec<Envelope> = record_envelopes(stored)
-            .into_iter()
-            .chain([envelope.clone()])
-            .collect();
-        NameHistory::verify(&self.url, &record.name, &chain)?;
+            Some(last) => {
+                let position = last.position + 1;
+                let latest = trusted_history(&work.name, last)?;
+                match record.previous {
+                    None => return Err(RegistryError::NameTaken(record.name)),
+                    Some(previous) if previous != latest.owner() => {
+                        return Err(RegistryError::RecordNotLatest {
+                            name: record.name,
+                            latest: latest.owner(),
+                        })
+                    }
+                    Some(_) => latest.check_next(&self.url, envelope)?,
+                }
+                position
+            }
+        };
 
         name_record::ActiveModel {
             digest: Set(digest.to_string()),
@@ -131,17 +137,18 @@ impl Registry {
         {
             return Ok(Stored::Before(digest));
         }
-        let stored = name_records(&transaction, work.id).await?;
-        let history = NameHistory::verify(&self.url, &work.name, &record_envelopes(stored))
-            .map_err(RegistryError::StoredRecords)?;
-        let verified = VerifiedRelease::verify(envelope, &history)?;
-        let release = verified.release();
-        if release.name_record != history.owner() {
+        let history = latest_record(&transaction, work.id)
+            .await?
+            .ok_or_else(|| RegistryError::NoStoredRecord(work.name.clone()))
+            .and_then(|last| trusted_history(&work.name, last))?;
+        if claimed.name_record != history.owner() {
             return Err(RegistryError::OwnerNotLatest {
                 name: work.name,
                 latest: history.owner(),
             });
         }
+        let verified = VerifiedRelease::verify(envelope, &history)?;
+        let release = verified.release();
         check_time(&release.created_at)?;
         check_dependencies(&transaction, release).await?;
 
@@ -177,22 +184,36 @@ impl Registry {
     /// Releases and owner of a name.
     pub async fn work(&self, name: &str) -> Result<Work, RegistryError> {
         let work = find_work(&self.db, name).await?;
-        let owner = name_records(&self.db, work.id)
+        let owner = name_record::Entity::find()
+            .select_only()
+            .column(name_record::Column::Digest)
+            .filter(name_record::Column::WorkId.eq(work.id))
+            .order_by_desc(name_record::Column::Position)
+            .into_tuple::<String>()
+            .one(&self.db)
             .await?
-            .last()
-            .ok_or_else(|| RegistryError::UnknownName(name.to_string()))
-            .and_then(|last| parse_digest(&last.digest))?;
+            .ok_or_else(|| RegistryError::NoStoredRecord(work.name.clone()))
+            .and_then(|digest| parse_digest(&digest))?;
+        // The payloads can be large, so only the columns for the summary are loaded.
         let releases = release::Entity::find()
+            .select_only()
+            .columns([
+                release::Column::Version,
+                release::Column::Digest,
+                release::Column::CreatedAt,
+                release::Column::Yanked,
+            ])
             .filter(release::Column::WorkId.eq(work.id))
+            .into_tuple::<(String, String, DateTimeWithTimeZone, bool)>()
             .all(&self.db)
             .await?
             .into_iter()
-            .map(|row| {
+            .map(|(version, digest, created_at, yanked)| {
                 Ok(ReleaseSummary {
-                    version: parse_version(&row.version)?,
-                    digest: parse_digest(&row.digest)?,
-                    created_at: row.created_at.to_rfc3339(),
-                    yanked: row.yanked,
+                    version: parse_version(&version)?,
+                    digest: parse_digest(&digest)?,
+                    created_at: created_at.to_rfc3339(),
+                    yanked,
                 })
             })
             .collect::<Result<Vec<_>, RegistryError>>()?;
@@ -248,6 +269,24 @@ async fn find_work(db: &impl ConnectionTrait, name: &str) -> Result<work::Model,
         .one(db)
         .await?
         .ok_or_else(|| RegistryError::UnknownName(name.to_string()))
+}
+
+async fn latest_record(
+    db: &impl ConnectionTrait,
+    work_id: i64,
+) -> Result<Option<name_record::Model>, RegistryError> {
+    Ok(name_record::Entity::find()
+        .filter(name_record::Column::WorkId.eq(work_id))
+        .order_by_desc(name_record::Column::Position)
+        .one(db)
+        .await?)
+}
+
+/// History with only the latest record. It was verified before it was stored, so the cost of a
+/// request does not grow with the number of rotations.
+fn trusted_history(name: &str, latest: name_record::Model) -> Result<NameHistory, RegistryError> {
+    let envelope = latest.signatures.envelope::<NameRecord>(&latest.payload);
+    NameHistory::from_trusted_latest(name, &envelope).map_err(RegistryError::StoredRecord)
 }
 
 async fn name_records(

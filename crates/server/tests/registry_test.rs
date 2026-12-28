@@ -289,6 +289,11 @@ async fn new_data_has_to_use_the_latest_record() {
     server
         .publish(RELEASE, &sign(&release("my-synth", second, "1.0.0"), &[2]))
         .await;
+    server
+        .publish(RECORD, &sign(&record("my-synth", 3, Some(second)), &[2, 3]))
+        .await;
+    let records: Vec<Envelope> = server.get("/v1/works/my-synth/records").await;
+    assert!(NameHistory::verify(REGISTRY, "my-synth", &records).is_ok());
     server.remove().await;
 }
 
@@ -306,6 +311,13 @@ async fn version_is_published_once() {
         refusal(409, "version_exists")
     );
     server.publish(RELEASE, &publish("1.0.0-beta")).await;
+    // An index of PostgreSQL could not store it.
+    assert_eq!(
+        server
+            .refuse(RELEASE, &publish(&format!("1.0.0-{}", "a".repeat(10_000))))
+            .await,
+        refusal(422, "invalid_release")
+    );
     server.remove().await;
 }
 
@@ -372,6 +384,10 @@ async fn refused_claim_leaves_the_name_free() {
             "invalid_time",
         ),
         (sign(&record("filter", 1, None), &[1]), "invalid_name"),
+        (
+            sign(&record(&"a".repeat(10_000), 1, None), &[1]),
+            "invalid_name",
+        ),
         (
             sign(&release("my-synth", Digest::of(b""), "1.0.0"), &[1]),
             "invalid_envelope",

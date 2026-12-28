@@ -104,7 +104,9 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         Request(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
         Envelope(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_envelope"),
         Name(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name"),
-        NameRecord(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record"),
+        NameRecord(_) | NextNameRecord(_) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record")
+        }
         Release(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_release"),
         CreatedAt(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_time"),
         UnknownDependency(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_dependency"),
@@ -116,7 +118,7 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         VersionExists { .. } => (StatusCode::CONFLICT, "version_exists"),
         UnknownName(_) => (StatusCode::NOT_FOUND, "unknown_name"),
         UnknownRelease(_) => (StatusCode::NOT_FOUND, "unknown_release"),
-        Database(_) | StoredDigest(_) | StoredVersion(_) | StoredRecords(_) => {
+        Database(_) | StoredDigest(_) | StoredVersion(_) | StoredRecord(_) | NoStoredRecord(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
     }
