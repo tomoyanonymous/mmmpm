@@ -8,6 +8,9 @@ use crate::name::{validate_package_name, PackageNameError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Number of keys that a name record may have
+pub const MAX_KEYS: usize = 16;
+
 /// Record of the keys that own a package name
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +69,8 @@ pub enum InvalidRecord {
     BrokenChain,
     #[error("The first record cannot be a reset")]
     ResetWithoutOwner,
+    #[error("It has {0} keys, but at most {MAX_KEYS} are allowed")]
+    TooManyKeys(usize),
     #[error("It is not signed by one of its own keys")]
     NotSignedByNewKey,
     #[error("It is not signed by a key of the record before it")]
@@ -194,6 +199,9 @@ impl SignedRecord {
         previous: Option<&Self>,
     ) -> Result<(), InvalidRecord> {
         let record = &self.record;
+        if record.keys.len() > MAX_KEYS {
+            return Err(InvalidRecord::TooManyKeys(record.keys.len()));
+        }
         if !self.envelope.is_signed_by(&record.keys) {
             return Err(InvalidRecord::NotSignedByNewKey);
         }
@@ -296,6 +304,15 @@ mod tests {
         assert!(matches!(
             rejection(&[first, sign(&next, &[1])]),
             InvalidRecord::NotSignedByNewKey
+        ));
+    }
+
+    #[test]
+    fn number_of_keys_is_limited() {
+        assert!(verify(&[sign(&record(&[1; MAX_KEYS], None), &[1])]).is_ok());
+        assert!(matches!(
+            rejection(&[sign(&record(&[1; MAX_KEYS + 1], None), &[1])]),
+            InvalidRecord::TooManyKeys(_)
         ));
     }
 

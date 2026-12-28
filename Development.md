@@ -37,11 +37,6 @@
   - macOS: `brew install postgresql`
   - Ubuntu/Debian: `apt install postgresql-client`
 
-### Optional
-- **sea-orm-cli**: For managing database migrations
-  - `cargo install sea-orm-cli`
-  - Required for running migrations manually; automated by `dev.sh`
-
 ## Project Structure
 
 ```
@@ -56,7 +51,7 @@ docs/
 ├── adr/             # Architecture Decision Records
 └── ops/             # Deployment and operations documentation
 
-migrations/          # SQLx database migrations
+migration/           # SeaORM database migrations
 scripts/
 ├── dev.sh           # Setup development environment
 ├── fmt.sh           # Format code
@@ -80,7 +75,6 @@ cd mmmpm
 This script:
 - Starts PostgreSQL and MinIO containers
 - Waits for services to be healthy
-- Runs database migrations automatically
 - Displays connection information
 
 **Services started:**
@@ -97,6 +91,14 @@ cargo run -p mmmpm-server
 # Or with release optimizations
 cargo run --release -p mmmpm-server
 ```
+
+The server reads these environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MMMPM_REGISTRY_URL` | `http://127.0.0.1:8080` | Identity of the registry. Every name record contains it, so it cannot change after the first name is registered |
+| `MMMPM_LISTEN` | `127.0.0.1:8080` | Address on which the server listens |
+| `DATABASE_URL` | database of `docker/compose.yml` | PostgreSQL database |
 
 ### 3. Running the Client
 
@@ -152,62 +154,32 @@ cargo test -p mmmpm-common
 # Run with output
 cargo test -- --nocapture
 
+# Run the server tests, which need PostgreSQL (MMMPM_TEST_DATABASE_URL selects another database)
+cargo test -p mmmpm-server -- --ignored
+
 # Run the tests that need mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
 cargo test -p mmmpm-client -- --ignored
 ```
 
-GitHub Actions runs the checks in [.github/workflows/ci.yml](.github/workflows/ci.yml) on every push: formatting, clippy, all tests, and the tests that need mimium on Linux, and the client tests on Windows. The client tests run on macOS only for `main`.
+GitHub Actions runs the checks in [.github/workflows/ci.yml](.github/workflows/ci.yml) on every push: formatting, clippy, all tests, and the tests that need PostgreSQL or mimium on Linux, and the client tests on Windows. The client tests run on macOS only for `main`.
 
 ### Database Migrations
 
-Migrations are located in `migrations/` directory.
-
-#### Setting up migrations for the first time
-
-Before creating and running migrations, initialize the SeaORM migration project:
-
-```bash
-# Navigate to the project root
-cd /path/to/mmmpm
-
-# Install sea-orm-cli if not already installed
-cargo install sea-orm-cli
-
-# Initialize migration setup
-sea-orm-cli migrate init
-```
-
-This creates the necessary structure under `migrations/` for managing database migrations.
-
-#### Running migrations
+The migrations are in `migration/`. The server applies all pending migrations when it starts, so you only need the commands below to inspect or revert them. They use `DATABASE_URL`:
 
 ```bash
 export DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
-
-# Run all pending migrations
-sea-orm-cli migrate up
-
-# Specify a custom migration directory if needed
-sea-orm-cli migrate up --migration-dir ./migrations
+cargo run -p migration -- status
+cargo run -p migration -- down
 ```
 
 #### Creating a new migration
 
 ```bash
-sea-orm-cli migrate generate <migration_name>
-
-# Example:
-sea-orm-cli migrate generate create_packages_table
+cd migration && cargo run -- generate <migration_name>
 ```
 
-This creates a new migration file in `migrations/src/` with a timestamp prefix.
-
-#### Checking migration status
-
-```bash
-export DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
-sea-orm-cli migrate status
-```
+This creates a file in `migration/src/` with a timestamp prefix.
 
 ## Development Utilities
 
@@ -247,9 +219,8 @@ psql -h localhost -U mmmpm -d mmmpm_registry
 # Password: mmmpm_dev_password
 
 # Query examples
-SELECT * FROM packages;
-SELECT * FROM releases;
-SELECT * FROM labels;
+SELECT * FROM works;
+SELECT digest, version, yanked FROM releases;
 ```
 
 ### Accessing MinIO
@@ -301,8 +272,8 @@ psql -h localhost -U mmmpm -d mmmpm_registry
 
 ### Migration failures
 ```bash
-# View migration status
-sea-orm-cli migrate status
+# View migration status (needs DATABASE_URL)
+cargo run -p migration -- status
 
 # Check database structure
 psql -h localhost -U mmmpm -d mmmpm_registry -c "\dt"
@@ -390,8 +361,7 @@ cargo run -p mmmpm-server   # Start server
 cargo run -p mmmpm-client -- --help  # Client help
 
 # Database
-sea-orm-cli migrate up       # Run migrations
-sea-orm-cli migrate generate <name>  # Create migration
+cargo run -p migration -- status  # Show migrations
 
 # Docker
 docker compose -f docker/compose.yml up -d --wait

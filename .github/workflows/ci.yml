@@ -20,6 +20,20 @@ jobs:
     name: Lint and test (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mmmpm
+          POSTGRES_PASSWORD: mmmpm_dev_password
+          POSTGRES_DB: mmmpm_registry
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mmmpm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       MIMIUM_PACKAGE: mimium-v4.1.5-x86_64-unknown-linux-gnu
       MIMIUM_SHA256: 9027ab2564623764d57cd7f2967ab8387e3dea58c2d8caeba9c0e637cf699466
@@ -36,6 +50,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Run tests that need PostgreSQL
+        run: cargo test -p mmmpm-server --locked -- --ignored
       - name: Install mimium
         run: |
           sudo apt-get update
