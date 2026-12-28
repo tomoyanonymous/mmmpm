@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 mmmpm-common = { path = "../common" }
+mmmpm-signer = { path = "../signer" }
 clap = { version = "4.5", features = ["derive"] }
 tokio = { workspace = true }
 thiserror = { workspace = true }
@@ -24,6 +25,7 @@ toml_edit = "0.22"
 semver = { workspace = true }
 serde = { workspace = true }
 dirs = "5.0"
+rpassword = "7"
 sha2 = { workspace = true }
 tempfile = "3.8"
 reqwest = { version = "0.11", features = ["json"] }

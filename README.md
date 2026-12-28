@@ -128,6 +128,18 @@ pub fn voice(freq){
 
 See [test-packages/local-deps](test-packages/local-deps) for a complete example.
 
+### Create a key for publishing
+Publishing to a registry is not implemented yet, but you can already create the key that will sign your packages:
+
+```bash
+mmmpm key new     # create a key, protected by a passphrase
+mmmpm key show    # print the public key
+```
+
+The key is stored in `~/.mmmpm/keys/author`. Keep a copy of this file and its passphrase in a safe place: without them, you cannot publish new versions of your packages. The file has the format of OpenSSH, so `ssh-keygen -p -f ~/.mmmpm/keys/author` changes the passphrase.
+
+`MMMPM_KEY_FILE` selects another file. `MMMPM_KEY_PASSPHRASE` provides the passphrase where there is no terminal, such as in CI.
+
 ## Contributing
 
 We welcome contributions! See [Development Guide](./Development.md) for environment setup, building from source, running tests, and code style.

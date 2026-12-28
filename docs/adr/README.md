@@ -5,6 +5,7 @@ This directory contains ADRs documenting architectural decisions for the project
 ## ADRs
 - [ADR-0001: Signed payloads](0001-signed-payloads.md)
 - [ADR-0005: Package name ownership](0005-package-name-ownership.md)
+- [ADR-0006: Storage of author keys](0006-author-key-storage.md)
 
 ## Planned ADRs
 - ADR-0002: Label state chain model and verification strictness

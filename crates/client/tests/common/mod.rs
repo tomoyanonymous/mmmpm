@@ -1,5 +1,8 @@
 //! Helpers for tests that run the mmmpm binary
 
+// Each test file is a crate of its own, and not every one uses all helpers.
+#![allow(dead_code)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

@@ -110,8 +110,10 @@ Fields (draft):
 - `version: "1.2.3"`
 - `created_at: RFC3339`
 - `dependencies: [ { name, version_req } ]` (in the same registry)
-- `artifacts: [ { kind, digest, size, media_type, urls[]? } ]`
-- `metadata: { title?, description?, tags?, bpm?, duration?, demo_urls? }`
+- `artifacts: [ { kind, digest, size, media_type } ]`, where `kind` is `"package"` for the archive of the package (exactly one) or `"asset"`. The registry tells where to download a digest, so the location can change without a new signature.
+- `metadata: { title?, author, license, url? }`. Unknown fields are allowed here only, so more can follow, such as `bpm`.
+
+A release has only dependencies from the same registry. Packages with `path` or `git` dependencies cannot be published.
 
 ### LabelReleasePayload (label-signed curation)
 - `schema_version: "label_release/v1"`

@@ -1,0 +1,353 @@
+//! Published versions of packages
+
+use crate::crypto::Digest;
+use crate::dsse::{Envelope, EnvelopeError, Payload};
+use crate::name::{module_name, validate_package_name, PackageNameError};
+use crate::name_record::NameHistory;
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use thiserror::Error;
+
+/// Version of a package, signed by its author
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub schema_version: ReleaseVersion,
+    /// Package name
+    pub name: String,
+    /// Digest of the name record whose key signs the release. It also determines the registry.
+    pub name_record: Digest,
+    pub version: Version,
+    /// Time in the format of RFC 3339. Informative, because the signer can choose it freely.
+    pub created_at: String,
+    pub dependencies: Vec<ReleaseDependency>,
+    pub artifacts: Vec<Artifact>,
+    pub metadata: ReleaseMetadata,
+}
+
+impl Payload for Release {
+    const TYPE: &'static str = "application/vnd.mmmpm.release.v1+json";
+}
+
+/// Format of a [`Release`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseVersion {
+    #[serde(rename = "release/v1")]
+    V1,
+}
+
+/// Dependency on another package in the same registry
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseDependency {
+    pub name: String,
+    pub version_req: VersionReq,
+}
+
+/// File that belongs to a release
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub kind: ArtifactKind,
+    pub digest: Digest,
+    /// Size in bytes
+    pub size: u64,
+    pub media_type: String,
+}
+
+/// Purpose of an [`Artifact`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactKind {
+    /// Archive of the package. Every release has exactly one.
+    Package,
+    /// Additional file, such as a recording
+    Asset,
+}
+
+/// Description for people. Unknown fields are ignored, so that later versions can add some.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub author: String,
+    pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Reason why a release is rejected
+#[derive(Debug, Error)]
+pub enum ReleaseError {
+    #[error(transparent)]
+    Envelope(#[from] EnvelopeError),
+    #[error("The release belongs to '{found}', not to '{expected}'")]
+    OtherName { expected: String, found: String },
+    #[error("The records of '{name}' do not contain the name record {record} of the release")]
+    UnknownNameRecord { name: String, record: Digest },
+    #[error("A dependency of the release has an invalid name")]
+    DependencyName(#[from] PackageNameError),
+    #[error("The release depends more than once on the mimium module '{0}'")]
+    DuplicateDependency(String),
+    #[error(
+        "The release depends on '{0}', which has the same mimium module as the release itself"
+    )]
+    OwnModule(String),
+    #[error("The release has {0} package archives instead of one")]
+    PackageArchives(usize),
+}
+
+/// Release whose signature and content are verified
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRelease {
+    digest: Digest,
+    release: Release,
+    package: Artifact,
+}
+
+impl VerifiedRelease {
+    /// Verify a release against the owners of its name.
+    ///
+    /// This accepts releases of earlier owners, because they stay valid after a rotation. A
+    /// registry that receives a new release also has to compare its record with
+    /// [`NameHistory::owner`].
+    pub fn verify(envelope: &Envelope, history: &NameHistory) -> Result<Self, ReleaseError> {
+        let opened = envelope.open::<Release>()?;
+        // The release names the record with the keys that have to sign it, so it is read first.
+        let claimed = opened.parse_unverified()?;
+        if claimed.name != history.name() {
+            return Err(ReleaseError::OtherName {
+                expected: history.name().to_string(),
+                found: claimed.name,
+            });
+        }
+        let keys =
+            history
+                .keys(&claimed.name_record)
+                .ok_or_else(|| ReleaseError::UnknownNameRecord {
+                    name: claimed.name.clone(),
+                    record: claimed.name_record,
+                })?;
+        let release = opened.verify(keys)?;
+        check_dependencies(&release)?;
+        let package = package_archive(&release.artifacts)?;
+        Ok(Self {
+            digest: opened.digest(),
+            release,
+            package,
+        })
+    }
+
+    /// Digest that identifies the release.
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    pub fn release(&self) -> &Release {
+        &self.release
+    }
+
+    /// Archive of the package.
+    pub fn package(&self) -> &Artifact {
+        &self.package
+    }
+}
+
+fn check_dependencies(release: &Release) -> Result<(), ReleaseError> {
+    let own_module = module_name(&release.name);
+    let modules = release
+        .dependencies
+        .iter()
+        .map(|dependency| {
+            validate_package_name(&dependency.name)?;
+            let module = module_name(&dependency.name);
+            if module == own_module {
+                Err(ReleaseError::OwnModule(dependency.name.clone()))
+            } else {
+                Ok(module)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = BTreeSet::new();
+    modules
+        .iter()
+        .find(|module| !seen.insert(*module))
+        .map_or(Ok(()), |module| {
+            Err(ReleaseError::DuplicateDependency(module.clone()))
+        })
+}
+
+fn package_archive(artifacts: &[Artifact]) -> Result<Artifact, ReleaseError> {
+    let packages: Vec<&Artifact> = artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == ArtifactKind::Package)
+        .collect();
+    match packages.as_slice() {
+        [package] => Ok((*package).clone()),
+        packages => Err(ReleaseError::PackageArchives(packages.len())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::PublicKey;
+    use crate::name_record::{NameRecord, NameRecordVersion};
+    use ed25519_dalek::SigningKey;
+
+    const REGISTRY: &str = "https://registry.example.com";
+    const NAME: &str = "my-synth";
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn name_record(seed: u8, previous: Option<Digest>, signers: &[u8]) -> Envelope {
+        let record = NameRecord {
+            schema_version: NameRecordVersion::V1,
+            registry: REGISTRY.to_string(),
+            name: NAME.to_string(),
+            keys: vec![PublicKey::from(&key(seed))],
+            previous,
+            reset: false,
+            created_at: "2026-12-27T00:00:00Z".to_string(),
+        };
+        let keys: Vec<SigningKey> = signers.iter().map(|seed| key(*seed)).collect();
+        Envelope::sign(&record, &keys.iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    fn history(envelopes: &[Envelope]) -> NameHistory {
+        NameHistory::verify(REGISTRY, NAME, envelopes).unwrap()
+    }
+
+    fn artifact(kind: ArtifactKind) -> Artifact {
+        Artifact {
+            kind,
+            digest: Digest::of(b"archive"),
+            size: 7,
+            media_type: "application/gzip".to_string(),
+        }
+    }
+
+    fn dependency(name: &str) -> ReleaseDependency {
+        ReleaseDependency {
+            name: name.to_string(),
+            version_req: "^1.0".parse().unwrap(),
+        }
+    }
+
+    fn release(name_record: Digest) -> Release {
+        Release {
+            schema_version: ReleaseVersion::V1,
+            name: NAME.to_string(),
+            name_record,
+            version: Version::new(1, 2, 3),
+            created_at: "2026-12-27T00:00:00Z".to_string(),
+            dependencies: vec![dependency("my-reverb")],
+            artifacts: vec![
+                artifact(ArtifactKind::Asset),
+                artifact(ArtifactKind::Package),
+            ],
+            metadata: ReleaseMetadata {
+                title: None,
+                author: "a".to_string(),
+                license: "MIT".to_string(),
+                url: None,
+            },
+        }
+    }
+
+    fn verify(
+        release: &Release,
+        signer: u8,
+        history: &NameHistory,
+    ) -> Result<VerifiedRelease, ReleaseError> {
+        VerifiedRelease::verify(&Envelope::sign(release, &[&key(signer)]).unwrap(), history)
+    }
+
+    #[test]
+    fn release_stays_valid_after_a_rotation() {
+        let first = name_record(1, None, &[1]);
+        let before = history(std::slice::from_ref(&first));
+        let old = release(before.owner());
+        let digest = verify(&old, 1, &before).unwrap().digest();
+
+        let second = name_record(2, Some(before.owner()), &[1, 2]);
+        let after = history(&[first, second]);
+        let verified = verify(&old, 1, &after).unwrap();
+        assert_eq!(verified.digest(), digest);
+        assert_eq!(verified.package().kind, ArtifactKind::Package);
+
+        // The old key cannot sign under the new record, nor the new key under the old one.
+        assert!(matches!(
+            verify(&release(after.owner()), 1, &after),
+            Err(ReleaseError::Envelope(EnvelopeError::NotSigned))
+        ));
+        assert!(matches!(
+            verify(&old, 2, &after),
+            Err(ReleaseError::Envelope(EnvelopeError::NotSigned))
+        ));
+        assert!(verify(&release(after.owner()), 2, &after).is_ok());
+    }
+
+    #[test]
+    fn release_of_another_name_or_owner_is_rejected() {
+        let history = history(&[name_record(1, None, &[1])]);
+        let other_name = Release {
+            name: "other".to_string(),
+            ..release(history.owner())
+        };
+        assert!(matches!(
+            verify(&other_name, 1, &history),
+            Err(ReleaseError::OtherName { .. })
+        ));
+        assert!(matches!(
+            verify(&release(Digest::of(b"other record")), 1, &history),
+            Err(ReleaseError::UnknownNameRecord { .. })
+        ));
+    }
+
+    #[test]
+    fn ambiguous_content_is_rejected() {
+        let history = history(&[name_record(1, None, &[1])]);
+        let valid = release(history.owner());
+        let same_module = Release {
+            dependencies: vec![dependency("my-reverb"), dependency("my_reverb")],
+            ..valid.clone()
+        };
+        assert!(matches!(
+            verify(&same_module, 1, &history),
+            Err(ReleaseError::DuplicateDependency(module)) if module == "my_reverb"
+        ));
+        ["my-synth", "my_synth"].iter().for_each(|name| {
+            let own_module = Release {
+                dependencies: vec![dependency(name)],
+                ..valid.clone()
+            };
+            assert!(matches!(
+                verify(&own_module, 1, &history),
+                Err(ReleaseError::OwnModule(found)) if found == *name
+            ));
+        });
+        [0, 2].iter().for_each(|count| {
+            let release = Release {
+                artifacts: vec![artifact(ArtifactKind::Package); *count],
+                ..valid.clone()
+            };
+            assert!(matches!(
+                verify(&release, 1, &history),
+                Err(ReleaseError::PackageArchives(found)) if found == *count
+            ));
+        });
+    }
+
+    #[test]
+    fn only_metadata_may_have_unknown_fields() {
+        let valid = serde_json::to_string(&release(Digest::of(b"record"))).unwrap();
+        let metadata = valid.replace("\"license\"", "\"bpm\":120,\"license\"");
+        assert!(serde_json::from_str::<Release>(&metadata).is_ok());
+        let artifact = valid.replace("\"size\"", "\"optional\":true,\"size\"");
+        assert!(serde_json::from_str::<Release>(&artifact).is_err());
+    }
+}

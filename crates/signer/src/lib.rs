@@ -1,3 +1,3 @@
-//! Local signing helper for device keys and keychain management.
+//! Local signing helper for the keys of authors and labels.
 
 pub mod keystore;

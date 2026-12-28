@@ -5,6 +5,7 @@ use mmmpm_client::add::{handle_add, handle_add_git, handle_add_path, AddError};
 use mmmpm_client::error::error_chain;
 use mmmpm_client::init::{handle_init, InitError};
 use mmmpm_client::install::{handle_install, InstallError};
+use mmmpm_client::key::{handle_key_new, handle_key_show, KeyError};
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_common::{GitDependency, GitReferenceError};
 use std::ffi::OsString;
@@ -23,6 +24,8 @@ enum CommandError {
     Install(#[from] InstallError),
     #[error(transparent)]
     Play(#[from] PlayError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
     #[error(transparent)]
     GitReference(#[from] GitReferenceError),
     #[error("Installing '{0}' from a registry is not implemented yet")]
@@ -83,6 +86,11 @@ enum Commands {
         #[arg(last = true)]
         mimium_args: Vec<OsString>,
     },
+    /// Manage the key that signs your packages
+    Key {
+        #[command(subcommand)]
+        command: KeyCommands,
+    },
     /// Verify a release, label release, or label state
     Verify {
         /// Digest to verify
@@ -93,6 +101,18 @@ enum Commands {
         #[command(subcommand)]
         command: LabelCommands,
     },
+}
+
+#[derive(Subcommand)]
+enum KeyCommands {
+    /// Create a key
+    New {
+        /// Store the key unencrypted
+        #[arg(long)]
+        no_passphrase: bool,
+    },
+    /// Print the public key
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -168,6 +188,10 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             let code = status.code().and_then(|code| u8::try_from(code).ok());
             return Ok(code.map_or(ExitCode::FAILURE, ExitCode::from));
         }
+        Commands::Key { command } => match command {
+            KeyCommands::New { no_passphrase } => handle_key_new(no_passphrase)?,
+            KeyCommands::Show => handle_key_show()?,
+        },
         Commands::Verify { digest } => {
             println!("Verifying digest: {}", digest);
         }

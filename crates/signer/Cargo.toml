@@ -9,3 +9,6 @@ repository.workspace = true
 [dependencies]
 mmmpm-common = { path = "../common" }
 ed25519-dalek = { workspace = true }
+ssh-key = { version = "0.6.7", features = ["ed25519", "encryption", "getrandom"] }
+tempfile = "3.8"
+thiserror = { workspace = true }
