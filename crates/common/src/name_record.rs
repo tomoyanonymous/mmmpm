@@ -8,6 +8,9 @@ use crate::name::{validate_package_name, PackageNameError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Number of keys that a name record may have
+pub const MAX_KEYS: usize = 16;
+
 /// Record of the keys that own a package name
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +69,8 @@ pub enum InvalidRecord {
     BrokenChain,
     #[error("The first record cannot be a reset")]
     ResetWithoutOwner,
+    #[error("It has {0} keys, but at most {MAX_KEYS} are allowed")]
+    TooManyKeys(usize),
     #[error("It is not signed by one of its own keys")]
     NotSignedByNewKey,
     #[error("It is not signed by a key of the record before it")]
@@ -115,7 +120,9 @@ impl NameHistory {
             })
             .collect::<Result<Vec<_>, _>>()?;
         signed.iter().enumerate().try_for_each(|(index, current)| {
-            let previous = index.checked_sub(1).map(|index| &signed[index]);
+            let previous = index
+                .checked_sub(1)
+                .map(|index| (&signed[index].digest, signed[index].record.keys.as_slice()));
             current
                 .check(registry, name, previous)
                 .map_err(|source| invalid(index, source))
@@ -128,6 +135,24 @@ impl NameHistory {
             name: name.to_string(),
             records,
         })
+    }
+
+    /// Continue from the latest record of a name without the records before it.
+    ///
+    /// Only for a registry that verified `latest` when it stored it. Everyone else has to use
+    /// [`NameHistory::verify`].
+    pub fn from_trusted_latest(name: &str, latest: &Envelope) -> Result<Self, InvalidRecord> {
+        let latest = SignedRecord::read(latest)?;
+        Ok(Self {
+            name: name.to_string(),
+            records: vec![(latest.digest, latest.record)],
+        })
+    }
+
+    /// Check that a new record continues the latest one.
+    pub fn check_next(&self, registry: &str, next: &Envelope) -> Result<(), InvalidRecord> {
+        let (digest, record) = &self.records[self.records.len() - 1];
+        SignedRecord::read(next)?.check(registry, &self.name, Some((digest, &record.keys)))
     }
 
     /// Package name to which the records belong.
@@ -187,13 +212,17 @@ impl SignedRecord {
         })
     }
 
+    /// Check the record against the digest and the keys of the record before it.
     fn check(
         &self,
         registry: &str,
         name: &str,
-        previous: Option<&Self>,
+        previous: Option<(&Digest, &[PublicKey])>,
     ) -> Result<(), InvalidRecord> {
         let record = &self.record;
+        if record.keys.len() > MAX_KEYS {
+            return Err(InvalidRecord::TooManyKeys(record.keys.len()));
+        }
         if !self.envelope.is_signed_by(&record.keys) {
             return Err(InvalidRecord::NotSignedByNewKey);
         }
@@ -203,14 +232,12 @@ impl SignedRecord {
                 registry: record.registry.clone(),
             });
         }
-        if record.previous != previous.map(|previous| previous.digest) {
+        if record.previous != previous.map(|(digest, _)| *digest) {
             return Err(InvalidRecord::BrokenChain);
         }
         match previous {
             None if record.reset => Err(InvalidRecord::ResetWithoutOwner),
-            Some(previous)
-                if !record.reset && !self.envelope.is_signed_by(&previous.record.keys) =>
-            {
+            Some((_, keys)) if !record.reset && !self.envelope.is_signed_by(keys) => {
                 Err(InvalidRecord::NotSignedByPreviousKey)
             }
             _ => Ok(()),
@@ -286,6 +313,24 @@ mod tests {
     }
 
     #[test]
+    fn next_record_is_checked_against_the_latest_one() {
+        let first = sign(&record(&[1], None), &[1]);
+        let second = sign(&record(&[2], Some(&first)), &[1, 2]);
+        let latest = NameHistory::from_trusted_latest(NAME, &second).unwrap();
+        let next = record(&[3], Some(&second));
+        assert!(latest.check_next(REGISTRY, &sign(&next, &[2, 3])).is_ok());
+        assert!(matches!(
+            latest.check_next(REGISTRY, &sign(&next, &[1, 3])),
+            Err(InvalidRecord::NotSignedByPreviousKey)
+        ));
+        let fork = sign(&record(&[3], Some(&first)), &[2, 3]);
+        assert!(matches!(
+            latest.check_next(REGISTRY, &fork),
+            Err(InvalidRecord::BrokenChain)
+        ));
+    }
+
+    #[test]
     fn rotation_needs_the_old_and_the_new_key() {
         let first = sign(&record(&[1], None), &[1]);
         let next = record(&[2], Some(&first));
@@ -296,6 +341,15 @@ mod tests {
         assert!(matches!(
             rejection(&[first, sign(&next, &[1])]),
             InvalidRecord::NotSignedByNewKey
+        ));
+    }
+
+    #[test]
+    fn number_of_keys_is_limited() {
+        assert!(verify(&[sign(&record(&[1; MAX_KEYS], None), &[1])]).is_ok());
+        assert!(matches!(
+            rejection(&[sign(&record(&[1; MAX_KEYS + 1], None), &[1])]),
+            InvalidRecord::TooManyKeys(_)
         ));
     }
 

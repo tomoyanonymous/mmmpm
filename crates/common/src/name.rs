@@ -2,6 +2,12 @@
 
 use thiserror::Error;
 
+/// Number of characters that a package name may have.
+///
+/// mimium loads a package from the file `<module name>.mmm`, and common file systems limit the
+/// name of a file to 255 bytes.
+pub const MAX_NAME_LENGTH: usize = 255 - ".mmm".len();
+
 /// Words that mimium's tokenizer does not treat as identifiers.
 const MIMIUM_KEYWORDS: [&str; 24] = [
     "_",
@@ -60,6 +66,8 @@ const MIMIUM_STANDARD_MODULES: [&str; 18] = [
 pub enum PackageNameError {
     #[error("Package name cannot be empty")]
     Empty,
+    #[error("Package name has {0} characters, but at most {MAX_NAME_LENGTH} are allowed")]
+    TooLong(usize),
     #[error("Package name must contain only lowercase letters, numbers, hyphens, and underscores")]
     InvalidCharacter,
     #[error("Package name '{0}' cannot start with a number, because mimium could not load it as a module")]
@@ -88,6 +96,10 @@ pub fn validate_package_name(name: &str) -> Result<(), PackageNameError> {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if !valid_chars {
         return Err(PackageNameError::InvalidCharacter);
+    }
+
+    if name.len() > MAX_NAME_LENGTH {
+        return Err(PackageNameError::TooLong(name.len()));
     }
 
     if name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -134,6 +146,15 @@ mod tests {
             let error = validate_package_name(name).unwrap_err().to_string();
             assert!(error.contains(reason), "{name}: {error}");
         });
+    }
+
+    #[test]
+    fn length_is_limited() {
+        assert!(validate_package_name(&"a".repeat(MAX_NAME_LENGTH)).is_ok());
+        assert_eq!(
+            validate_package_name(&"a".repeat(MAX_NAME_LENGTH + 1)),
+            Err(PackageNameError::TooLong(MAX_NAME_LENGTH + 1))
+        );
     }
 
     #[test]

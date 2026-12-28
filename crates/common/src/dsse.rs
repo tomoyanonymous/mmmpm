@@ -18,6 +18,10 @@ pub trait Payload: Serialize + DeserializeOwned {
     const TYPE: &'static str;
 }
 
+/// Number of signatures that an envelope may have. Every signature is checked with every accepted
+/// key, so a limit keeps the work for a hostile envelope small.
+pub const MAX_SIGNATURES: usize = 16;
+
 /// Reason why an envelope is rejected
 #[derive(Debug, Error)]
 pub enum EnvelopeError {
@@ -28,6 +32,8 @@ pub enum EnvelopeError {
         expected: &'static str,
         found: String,
     },
+    #[error("The envelope has {0} signatures, but at most {MAX_SIGNATURES} are allowed")]
+    TooManySignatures(usize),
     #[error("No signature by an accepted key")]
     NotSigned,
     #[error("Failed to read the payload")]
@@ -57,6 +63,15 @@ pub struct EnvelopeSignature {
 }
 
 impl Envelope {
+    /// Put the exact bytes of a payload and its signatures back into an envelope.
+    pub fn from_parts<P: Payload>(payload: &[u8], signatures: Vec<EnvelopeSignature>) -> Self {
+        Self {
+            payload: STANDARD.encode(payload),
+            payload_type: P::TYPE.to_string(),
+            signatures,
+        }
+    }
+
     /// Sign a payload with every key.
     pub fn sign<P: Payload>(payload: &P, keys: &[&SigningKey]) -> Result<Self, EnvelopeError> {
         let bytes = serde_json::to_vec(payload).map_err(EnvelopeError::Serialize)?;
@@ -81,6 +96,9 @@ impl Envelope {
                 expected: P::TYPE,
                 found: self.payload_type.clone(),
             });
+        }
+        if self.signatures.len() > MAX_SIGNATURES {
+            return Err(EnvelopeError::TooManySignatures(self.signatures.len()));
         }
         let payload = decode_base64(&self.payload)?;
         Ok(OpenedEnvelope {
@@ -121,6 +139,11 @@ impl<P: Payload> OpenedEnvelope<P> {
         Digest::of(&self.payload)
     }
 
+    /// Exact bytes that are signed.
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     /// Whether at least one of `keys` signed the payload.
     pub fn is_signed_by(&self, keys: &[PublicKey]) -> bool {
         self.signatures.iter().any(|signature| {
@@ -138,8 +161,10 @@ impl<P: Payload> OpenedEnvelope<P> {
         }
     }
 
-    /// Read the payload without a check, for payloads that contain the key that signed them.
-    pub(crate) fn parse_unverified(&self) -> Result<P, EnvelopeError> {
+    /// Read the payload without a check.
+    ///
+    /// Use the result only to find the keys that have to sign the payload, and then verify it.
+    pub fn parse_unverified(&self) -> Result<P, EnvelopeError> {
         serde_json::from_slice(&self.payload).map_err(EnvelopeError::Parse)
     }
 }
@@ -245,6 +270,28 @@ mod tests {
             ..envelope
         };
         assert!(!relabelled.open::<Order>().unwrap().is_signed_by(&accepted));
+    }
+
+    #[test]
+    fn envelope_is_restored_from_its_parts() {
+        let envelope = Envelope::sign(&note(), &[&key(1)]).unwrap();
+        let opened = envelope.open::<Note>().unwrap();
+        let restored = Envelope::from_parts::<Note>(opened.payload(), envelope.signatures.clone());
+        assert_eq!(restored, envelope);
+    }
+
+    #[test]
+    fn number_of_signatures_is_limited() {
+        let envelope = Envelope::sign(&note(), &[&key(1)]).unwrap();
+        let with_signatures = |count: usize| Envelope {
+            signatures: vec![envelope.signatures[0].clone(); count],
+            ..envelope.clone()
+        };
+        assert!(with_signatures(MAX_SIGNATURES).open::<Note>().is_ok());
+        assert!(matches!(
+            with_signatures(MAX_SIGNATURES + 1).open::<Note>(),
+            Err(EnvelopeError::TooManySignatures(_))
+        ));
     }
 
     #[test]

@@ -5,6 +5,7 @@ members = [
     "crates/server",
     "crates/client",
     "crates/signer",
+    "migration",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ toml = "0.8"
 semver = { version = "1.0", features = ["serde"] }
 tokio = { version = "1.0", features = ["full"] }
 thiserror = "1.0"
+sea-orm-migration = { version = "1.1.0", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 
 # Crypto dependencies
 ed25519-dalek = "2.1"

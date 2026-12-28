@@ -8,8 +8,15 @@ repository.workspace = true
 
 [dependencies]
 mmmpm-common = { path = "../common" }
+migration = { path = "../../migration" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 actix-web = "4.5"
 sea-orm = { version = "1.1.0", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+semver = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }

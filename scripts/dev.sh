@@ -14,12 +14,6 @@ while ! docker compose -f docker/compose.yml exec -T postgres pg_isready -h loca
     sleep 1
 done
 
-# Run migrations if needed
-if command -v sea-orm-cli &> /dev/null; then
-    echo "Running database migrations..."
-    DATABASE_URL="postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry" sea-orm-cli migrate up
-fi
-
 echo "Development services are ready!"
 echo "PostgreSQL: postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
 echo "MinIO Console: http://localhost:9001 (mmmpm / mmmpm_dev_password)"

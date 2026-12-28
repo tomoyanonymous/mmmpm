@@ -1,0 +1,143 @@
+//! HTTP interface, described in `docs/spec`
+
+use crate::error::{with_sources, RegistryError};
+use crate::registry::{Registry, Stored};
+use actix_web::http::header::{CacheControl, CacheDirective};
+use actix_web::http::StatusCode;
+use actix_web::{get, post, web, HttpResponse, ResponseError};
+use mmmpm_common::api::{ApiError, Published};
+use mmmpm_common::crypto::Digest;
+use mmmpm_common::dsse::Envelope;
+
+/// Size limit of a request in bytes. Archives are not part of an envelope.
+const MAX_REQUEST_SIZE: usize = 256 * 1024;
+
+/// Seconds for which an answer that never changes can be cached
+const IMMUTABLE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
+
+/// Add all routes to an application that has a [`Registry`] as data.
+pub fn configure(config: &mut web::ServiceConfig) {
+    config
+        .app_data(
+            web::JsonConfig::default()
+                .limit(MAX_REQUEST_SIZE)
+                .error_handler(|error, _| RegistryError::Request(error.to_string()).into()),
+        )
+        .service(health)
+        .service(
+            web::scope("/v1")
+                .service(publish_name_record)
+                .service(publish_release)
+                .service(name_records)
+                .service(work)
+                .service(release),
+        );
+}
+
+#[get("/health")]
+async fn health(registry: web::Data<Registry>) -> Result<HttpResponse, RegistryError> {
+    registry.ping().await?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({ "status": "ok" })))
+}
+
+#[post("/publish/name-record")]
+async fn publish_name_record(
+    registry: web::Data<Registry>,
+    envelope: web::Json<Envelope>,
+) -> Result<HttpResponse, RegistryError> {
+    registry.publish_name_record(&envelope).await.map(published)
+}
+
+#[post("/publish/release")]
+async fn publish_release(
+    registry: web::Data<Registry>,
+    envelope: web::Json<Envelope>,
+) -> Result<HttpResponse, RegistryError> {
+    registry.publish_release(&envelope).await.map(published)
+}
+
+#[get("/works/{name}")]
+async fn work(
+    registry: web::Data<Registry>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, RegistryError> {
+    Ok(HttpResponse::Ok().json(registry.work(&name).await?))
+}
+
+#[get("/works/{name}/records")]
+async fn name_records(
+    registry: web::Data<Registry>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, RegistryError> {
+    Ok(HttpResponse::Ok().json(registry.name_records(&name).await?))
+}
+
+#[get("/releases/{digest}")]
+async fn release(
+    registry: web::Data<Registry>,
+    digest: web::Path<String>,
+) -> Result<HttpResponse, RegistryError> {
+    let digest: Digest = digest
+        .parse()
+        .map_err(|error| RegistryError::Request(with_sources(&error)))?;
+    let envelope = registry.release(&digest).await?;
+    Ok(HttpResponse::Ok()
+        .insert_header(CacheControl(vec![
+            CacheDirective::Public,
+            CacheDirective::MaxAge(IMMUTABLE_MAX_AGE),
+            CacheDirective::Extension("immutable".to_string(), None),
+        ]))
+        .json(envelope))
+}
+
+fn published(stored: Stored) -> HttpResponse {
+    match stored {
+        Stored::New(digest) => HttpResponse::Created().json(Published { digest }),
+        Stored::Before(digest) => HttpResponse::Ok().json(Published { digest }),
+    }
+}
+
+/// Status and identifier with which an error is answered
+fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
+    use RegistryError::*;
+    match error {
+        Request(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+        Envelope(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_envelope"),
+        Name(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name"),
+        NameRecord(_) | NextNameRecord(_) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record")
+        }
+        Release(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_release"),
+        CreatedAt(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_time"),
+        UnknownDependency(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_dependency"),
+        ResetForbidden => (StatusCode::FORBIDDEN, "reset_forbidden"),
+        NameTaken(_) | ModuleTaken { .. } => (StatusCode::CONFLICT, "name_taken"),
+        RecordNotLatest { .. } | OwnerNotLatest { .. } => {
+            (StatusCode::CONFLICT, "name_record_not_latest")
+        }
+        VersionExists { .. } => (StatusCode::CONFLICT, "version_exists"),
+        UnknownName(_) => (StatusCode::NOT_FOUND, "unknown_name"),
+        UnknownRelease(_) => (StatusCode::NOT_FOUND, "unknown_release"),
+        Database(_) | StoredDigest(_) | StoredVersion(_) | StoredRecord(_) | NoStoredRecord(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+        }
+    }
+}
+
+impl ResponseError for RegistryError {
+    fn status_code(&self) -> StatusCode {
+        classify(self).0
+    }
+
+    fn error_response(&self) -> HttpResponse {
+        let (status, code) = classify(self);
+        // The cause of an internal error is for the operator only.
+        if status.is_server_error() {
+            eprintln!("{}", with_sources(self));
+        }
+        HttpResponse::build(status).json(ApiError {
+            code: code.to_string(),
+            message: self.to_string(),
+        })
+    }
+}

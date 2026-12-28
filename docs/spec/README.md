@@ -79,11 +79,25 @@ Base path: `/v1`
 ### Write endpoints (MVP: signed payload submission)
 All write endpoints accept payload + signature; server verifies against registered keysets.
 
+A new payload is answered with 201 and `{ "digest": ... }`. Publishing the same payload again changes nothing and is answered with 200, so a client can safely repeat a request.
+
 - `POST /v1/publish/name-record` → `Envelope` of a NameRecordPayload (claims a name, or rotates its keys)
 - `POST /v1/publish/release` → `Envelope` of a ReleasePayload
 - `POST /v1/publish/label-state` → `Envelope` of a LabelStatePayload
 - `POST /v1/publish/label-release` → `Envelope` of a LabelReleasePayload
 - `POST /v1/blobs/initiate` → pre-signed upload URL(s) for MinIO/S3 (optional in MVP)
+
+An error has the form `{ "code": "name_taken", "message": "..." }`:
+
+| Status | Meaning |
+|---|---|
+| 400 | The request cannot be read |
+| 403 | A name record with `reset`. Only the operator of the registry can add it, and there is no endpoint for it |
+| 404 | The name or the release is not registered |
+| 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record is not the latest one (`name_record_not_latest`) |
+| 422 | The content or a signature is not valid |
+
+The endpoints for name records and releases are implemented. The registry does not check yet that the artifacts of a release were uploaded, because the storage of files is still open (ADR-0003).
 
 Security notes:
 - MVP can require an API token for publish endpoints, but correctness must rely on signature verification.
@@ -91,7 +105,7 @@ Security notes:
 
 ## Payload Formats (MVP JSON)
 
-Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
+Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). An envelope has at most 16 signatures, and a name record at most 16 keys. A version has at most 128 characters, and a package name at most 251, because mimium loads the package from the file `<module name>.mmm` and common file systems limit a file name to 255 bytes. The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
 
 ### NameRecordPayload (owner-signed)
 - `schema_version: "name/v1"`
@@ -145,6 +159,8 @@ LabelEntry:
 - Verify author_signature over ReleasePayload
 - The signing key has to be in the name record that the release refers to, and that record in the chain of the name
 - Server indexes only if signature is valid and the name record is the latest one
+- All dependencies have to be registered. Otherwise someone else could register the missing name later
+- A version is published once. Build metadata does not make a new version: `1.0.0+a` and `1.0.0+b` are the same
 
 ### Labels
 - Verify label signature over LabelStatePayload / LabelReleasePayload
@@ -157,12 +173,12 @@ LabelEntry:
 
 ## Database Schema (MVP draft)
 
-Use SQLx migrations.
+Defined by the SeaORM migrations in `migration/`. The server applies them when it starts. The tables for names and releases exist, the others are a draft.
 
 Tables (high-level):
-- `works(id, name, module_name UNIQUE, latest_record_digest FK, created_at)`
-- `name_records(digest PK, work_id FK, prev_digest, payload, signatures, created_at)`
-- `releases(digest PK, work_id FK, version, payload, signatures, yanked, created_at)`
+- `works(id, name UNIQUE, module_name UNIQUE, created_at)`
+- `name_records(digest PK, work_id FK, position, payload, signatures, created_at)`, where `(work_id, position)` is unique and the highest position is the latest record
+- `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
 - `labels(pubkey PK, created_at)`
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`
 - `label_releases(digest PK, label_pubkey FK, payload, signatures, issued_at)`
@@ -170,7 +186,6 @@ Tables (high-level):
 - `blobs(digest PK, size, media_type, storage_key, created_at)`
 
 Indexes:
-- releases(work_id, version)
 - label_states(label_pubkey, issued_at desc)
 - label_releases(label_pubkey, issued_at desc)
 - full text / tags (optional later)

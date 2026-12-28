@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
+/// Number of characters that the version of a release may have, with all its parts
+pub const MAX_VERSION_LENGTH: usize = 128;
+
 /// Version of a package, signed by its author
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +89,8 @@ pub enum ReleaseError {
     OtherName { expected: String, found: String },
     #[error("The records of '{name}' do not contain the name record {record} of the release")]
     UnknownNameRecord { name: String, record: Digest },
+    #[error("The version has {0} characters, but at most {MAX_VERSION_LENGTH} are allowed")]
+    VersionTooLong(usize),
     #[error("A dependency of the release has an invalid name")]
     DependencyName(#[from] PackageNameError),
     #[error("The release depends more than once on the mimium module '{0}'")]
@@ -130,6 +135,10 @@ impl VerifiedRelease {
                     record: claimed.name_record,
                 })?;
         let release = opened.verify(keys)?;
+        let version_length = release.version.to_string().len();
+        if version_length > MAX_VERSION_LENGTH {
+            return Err(ReleaseError::VersionTooLong(version_length));
+        }
         check_dependencies(&release)?;
         let package = package_archive(&release.artifacts)?;
         Ok(Self {
@@ -340,6 +349,20 @@ mod tests {
                 Err(ReleaseError::PackageArchives(found)) if found == *count
             ));
         });
+    }
+
+    #[test]
+    fn version_length_is_limited() {
+        let history = history(&[name_record(1, None, &[1])]);
+        let with_length = |length: usize| Release {
+            version: format!("1.0.0-{}", "a".repeat(length - 6)).parse().unwrap(),
+            ..release(history.owner())
+        };
+        assert!(verify(&with_length(MAX_VERSION_LENGTH), 1, &history).is_ok());
+        assert!(matches!(
+            verify(&with_length(MAX_VERSION_LENGTH + 1), 1, &history),
+            Err(ReleaseError::VersionTooLong(_))
+        ));
     }
 
     #[test]
