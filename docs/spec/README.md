@@ -105,7 +105,7 @@ Security notes:
 
 ## Payload Formats (MVP JSON)
 
-Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). An envelope has at most 16 signatures, and a name record at most 16 keys. A package name has at most 64 characters, and a version at most 128. The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
+Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). An envelope has at most 16 signatures, and a name record at most 16 keys. A version has at most 128 characters, and a package name at most 251, because mimium loads the package from the file `<module name>.mmm` and common file systems limit a file name to 255 bytes. The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
 
 ### NameRecordPayload (owner-signed)
 - `schema_version: "name/v1"`

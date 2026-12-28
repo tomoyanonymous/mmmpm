@@ -2,8 +2,11 @@
 
 use thiserror::Error;
 
-/// Number of characters that a package name may have
-pub const MAX_NAME_LENGTH: usize = 64;
+/// Number of characters that a package name may have.
+///
+/// mimium loads a package from the file `<module name>.mmm`, and common file systems limit the
+/// name of a file to 255 bytes.
+pub const MAX_NAME_LENGTH: usize = 255 - ".mmm".len();
 
 /// Words that mimium's tokenizer does not treat as identifiers.
 const MIMIUM_KEYWORDS: [&str; 24] = [
