@@ -1,6 +1,6 @@
 # ADR-0007: Packages with native plugins
 
-- Status: Proposed
+- Status: Accepted. Not implemented yet.
 - Date: 2026-12-28
 
 ## Context
