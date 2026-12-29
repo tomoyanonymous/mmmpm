@@ -7,6 +7,7 @@ This directory contains ADRs documenting architectural decisions for the project
 - [ADR-0003: Storage and upload of artifacts](0003-artifact-storage.md)
 - [ADR-0005: Package name ownership](0005-package-name-ownership.md)
 - [ADR-0006: Storage of author keys](0006-author-key-storage.md)
+- [ADR-0007: Packages with native plugins](0007-native-plugins.md)
 
 ## Planned ADRs
 - ADR-0002: Label state chain model and verification strictness
