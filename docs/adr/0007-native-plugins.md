@@ -33,7 +33,7 @@ A package that only needs a plugin included in mimium, such as `mimium-midi`, do
 
 - No two plugins of a release have the same `target` and `abi`.
 - The fields are part of the signed payload, so nobody can offer a file for another system.
-- Upload and storage follow ADR-0003 without a change. The plugins included in mimium v4.1.5 for Linux have 0.7 to 1.3 MB each when compressed, so several systems fit into the limit of 100 MiB for a release.
+- Upload and storage follow ADR-0003 without a change. The plugins included in mimium v4.1.5 for Linux have 0.7 to 1.3 MB each when compressed, so several systems fit into the size limit for a release.
 
 ### ABI identifier
 

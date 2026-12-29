@@ -30,7 +30,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             package: 10 * 1024 * 1024,
-            release: 100 * 1024 * 1024,
+            release: 1024 * 1024 * 1024,
         }
     }
 }

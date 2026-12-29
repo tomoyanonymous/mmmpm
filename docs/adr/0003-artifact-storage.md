@@ -26,7 +26,7 @@ A release and its files are published in one request. `POST /v1/publish/release`
 
 A release is visible only after all its files are stored. If the server stops between steps 3 and 4, unused files remain. They do no harm, and publishing again uses them.
 
-The signed sizes are limited to 10 MiB for the package archive, [like on crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html), and to 100 MiB for all files of a release. The operator can change both.
+The signed sizes are limited to 10 MiB for the package archive, [like on crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html), and to 1 GiB for all files of a release. Recordings are assets, so only the second limit applies to them. 1 GiB is about one hour of stereo sound in 24 bit and 48 kHz without compression. The operator can change both limits.
 
 ### Download
 
@@ -46,6 +46,7 @@ One request is also how [Cargo publishes](https://doc.rust-lang.org/cargo/refere
 
 ## Consequences
 
-- A failed upload has to be repeated completely. If large assets become common, an upload in parts can be added for files that a signed release names.
+- A failed upload has to be repeated completely, which takes several minutes for a release near the limit. An upload in parts can be added later for files that a signed release names, without a change of the release format.
+- A proxy in front of the server can have a lower limit. [Cloudflare allows 100 MB per request](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/) on its free plan, for example.
 - All uploads, and without a public URL also all downloads, pass through the server.
 - A local directory needs its own backup, together with the database.
