@@ -1,5 +1,7 @@
 [package]
-name = "mmmpm-client"
+name = "mmmpm"
+description = "Package manager for the music programming language mimium"
+homepage = "https://mimium.org"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -29,7 +31,7 @@ dirs = "5.0"
 rpassword = "7"
 sha2 = { workspace = true }
 tempfile = "3.8"
-reqwest = { version = "0.11", features = ["json", "multipart", "stream"] }
+reqwest = { version = "0.13", features = ["json", "multipart", "stream"] }
 url = "2.5"
 ed25519-dalek = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

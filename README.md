@@ -13,8 +13,31 @@ mmmpm is an OSS-friendly package registry and client for the music programming l
 ## Getting Started (users)
 
 ### Install the CLI
+There is no release yet, so the commands for the installers do not work until the first one. Until then, [build mmmpm from source](#build-from-source).
+
+On Linux (x86_64) and macOS (Apple silicon):
+
 ```bash
-cargo install --path ./crates/client
+curl -LsSf https://github.com/tomoyanonymous/mmmpm/releases/latest/download/mmmpm-installer.sh | sh
+```
+
+On Windows (x86_64), in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/tomoyanonymous/mmmpm/releases/latest/download/mmmpm-installer.ps1 | iex"
+```
+
+This installs `mmmpm` into `~/.local/bin` and adds the directory to your `PATH`. `MMMPM_NO_MODIFY_PATH=1` leaves `PATH` as it is, and `XDG_BIN_HOME` selects another directory. On Linux, mmmpm needs glibc 2.35 or newer, as in Ubuntu 22.04.
+
+To update mmmpm, run the same command again. To uninstall it, delete `mmmpm` from that directory. The [releases](https://github.com/tomoyanonymous/mmmpm/releases) also have the archives, for an installation without the script.
+
+To play projects, also install [mimium](https://mimium.org).
+
+#### Build from source
+This works on other systems too, and needs [Rust](https://rustup.rs) and a C compiler. In a copy of this repository:
+
+```bash
+cargo install --path ./crates/client --locked
 ```
 
 ### Initialize a package

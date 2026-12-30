@@ -90,7 +90,7 @@ jobs:
         with:
           path: ${{ env.EXAMPLE }}/gain/plugins
       - name: Build mmmpm
-        run: cargo build -p mmmpm-client --locked
+        run: cargo build -p mmmpm --locked
       - name: Play the example on both backends
         run: |
           mmmpm="$PWD/target/debug/mmmpm"

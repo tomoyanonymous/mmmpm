@@ -219,6 +219,8 @@ Commands:
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm key new | show | remember | forget`
 - `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question
+
+Planned:
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)
 - `mmmpm label list`

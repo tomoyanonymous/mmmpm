@@ -1,0 +1,26 @@
+# Configuration of cargo-about, which generates THIRD_PARTY_LICENSES.txt for the releases.
+# See docs/ops/release.md.
+
+# Licenses that dependencies may use, in order of preference when a crate offers a choice.
+# Generation fails for any other license. Before adding one, check that it allows distributing
+# statically linked binaries under the license of mmmpm.
+#
+# Apache-2.0 comes first because its text is complete without a copyright line, which many crates
+# do not ship in their package.
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+
+# Only the code that ends up in the distributed binary matters.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

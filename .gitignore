@@ -25,3 +25,6 @@ target
 
 # Links created by mmmpm
 mmmpm_packages
+
+# License notices generated for the releases
+/third-party-licenses

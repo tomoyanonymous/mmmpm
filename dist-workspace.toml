@@ -1,0 +1,38 @@
+# Configuration of dist (https://axodotdev.github.io/cargo-dist), which builds the releases of the
+# mmmpm command. After a change, run `dist generate` to update .github/workflows/release.yml.
+# See docs/ops/release.md.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "powershell"]
+# The systems for which mimium has releases. mmmpm selects native plugins by its own target, so a
+# musl build could not use the plugins for Linux.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+# Zip opens without other programs on Windows, and tar.gz on the others.
+windows-archive = ".zip"
+unix-archive = ".tar.gz"
+# The first of these that is set. The last one is the default.
+install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
+install-updater = false
+# Releases are started on the "Actions" page. A pull request only checks the configuration.
+dispatch-releases = true
+pr-run-mode = "plan"
+# Writes the files in third-party-licenses/, which are part of every archive.
+# Installs the finished files on every system before they are published.
+global-artifacts-jobs = ["./check-installers"]
+github-build-setup = "../release-setup.yml"
+include = [
+    "third-party-licenses/THIRD_PARTY_LICENSES.txt",
+    "third-party-licenses/COPYRIGHT-rust-library.html",
+]
+
+[dist.github-custom-runners]
+# An old version of Linux, because the program does not work with an older glibc.
+x86_64-unknown-linux-gnu = "ubuntu-22.04"

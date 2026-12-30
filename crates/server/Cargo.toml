@@ -26,3 +26,7 @@ url = "2"
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
+
+# Releases only contain the mmmpm command.
+[package.metadata.dist]
+dist = false

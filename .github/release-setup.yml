@@ -1,0 +1,6 @@
+# Steps that release.yml runs before it builds mmmpm. After a change, run `dist generate`.
+- name: Generate third-party license notices
+  shell: bash
+  run: |
+    cargo install cargo-about --version 0.9.3 --locked --features cli
+    scripts/generate_third_party_licenses.sh "$(rustc --print host-tuple)" third-party-licenses

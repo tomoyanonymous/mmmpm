@@ -39,7 +39,7 @@ enum CommandError {
 }
 
 #[derive(Parser)]
-#[command(name = "mmmpm")]
+#[command(name = "mmmpm", version)]
 #[command(about = "Music Package Manager for mimium", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -121,16 +121,6 @@ enum Commands {
         #[command(subcommand)]
         command: KeyCommands,
     },
-    /// Verify a release, label release, or label state
-    Verify {
-        /// Digest to verify
-        digest: String,
-    },
-    /// Label management commands
-    Label {
-        #[command(subcommand)]
-        command: LabelCommands,
-    },
 }
 
 #[derive(Subcommand)]
@@ -147,39 +137,6 @@ enum KeyCommands {
     Remember,
     /// Remove the passphrase from the keychain of the operating system
     Forget,
-}
-
-#[derive(Subcommand)]
-enum LabelCommands {
-    /// Add a label to trust store
-    Add {
-        /// Label public key
-        label_pubkey: String,
-        /// Registry URL
-        #[arg(short, long)]
-        registry: Option<String>,
-    },
-    /// List trusted labels
-    List,
-    /// Fetch label information
-    Fetch {
-        /// Label public key
-        label_pubkey: String,
-        /// Specific state digest
-        #[arg(short, long)]
-        at: Option<String>,
-    },
-    /// Install from a label
-    Install {
-        /// Label public key
-        label_pubkey: String,
-        /// Specific release digest
-        #[arg(short, long)]
-        release: Option<String>,
-        /// Use latest release
-        #[arg(short, long)]
-        latest: bool,
-    },
 }
 
 #[tokio::main]
@@ -249,42 +206,6 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             KeyCommands::Show => handle_key_show()?,
             KeyCommands::Remember => handle_key_remember()?,
             KeyCommands::Forget => handle_key_forget()?,
-        },
-        Commands::Verify { digest } => {
-            println!("Verifying digest: {}", digest);
-        }
-        Commands::Label { command } => match command {
-            LabelCommands::Add {
-                label_pubkey,
-                registry,
-            } => {
-                println!("Adding label: {}", label_pubkey);
-                if let Some(reg) = registry {
-                    println!("  Registry: {}", reg);
-                }
-            }
-            LabelCommands::List => {
-                println!("Listing trusted labels");
-            }
-            LabelCommands::Fetch { label_pubkey, at } => {
-                println!("Fetching label: {}", label_pubkey);
-                if let Some(state) = at {
-                    println!("  At state: {}", state);
-                }
-            }
-            LabelCommands::Install {
-                label_pubkey,
-                release,
-                latest,
-            } => {
-                println!("Installing from label: {}", label_pubkey);
-                if let Some(rel) = release {
-                    println!("  Release: {}", rel);
-                }
-                if latest {
-                    println!("  Using latest release");
-                }
-            }
         },
     }
     Ok(ExitCode::SUCCESS)

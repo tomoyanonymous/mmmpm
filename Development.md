@@ -108,10 +108,10 @@ The server reads these environment variables:
 
 ```bash
 # Show help
-cargo run -p mmmpm-client -- --help
+cargo run -p mmmpm -- --help
 
 # Example: install a package
-cargo run -p mmmpm-client -- install <package-name>
+cargo run -p mmmpm -- install <package-name>
 ```
 
 ## Development Workflow
@@ -140,7 +140,7 @@ cargo build
 
 # Build specific crate
 cargo build -p mmmpm-server
-cargo build -p mmmpm-client
+cargo build -p mmmpm
 
 # Build with optimizations
 cargo build --release
@@ -162,8 +162,10 @@ cargo test -- --nocapture
 cargo test -p mmmpm-server -- --ignored
 
 # Run the client tests that need PostgreSQL, or mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
-cargo test -p mmmpm-client -- --ignored
+cargo test -p mmmpm -- --ignored
 ```
+
+[Release of the mmmpm command](docs/ops/release.md) describes how releases are built.
 
 GitHub Actions runs the checks in [.github/workflows/ci.yml](.github/workflows/ci.yml) on every push: formatting, clippy, all tests, and the tests that need PostgreSQL or mimium on Linux, and the client tests on Windows. The client tests run on macOS only for `main`.
 
@@ -310,7 +312,7 @@ Registry server providing HTTP API for package management:
 - S3-compatible object storage (MinIO/AWS S3)
 - API endpoints for package operations, releases, and label management
 
-### `client` (mmmpm-client)
+### `client` (mmmpm)
 CLI tool for interacting with the registry:
 - Install packages from registry
 - Verify package signatures
@@ -362,7 +364,7 @@ cargo clippy --all          # Lint checks
 
 # Running
 cargo run -p mmmpm-server   # Start server
-cargo run -p mmmpm-client -- --help  # Client help
+cargo run -p mmmpm -- --help  # Client help
 
 # Database
 cargo run -p migration -- status  # Show migrations

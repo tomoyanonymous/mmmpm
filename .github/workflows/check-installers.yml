@@ -1,0 +1,74 @@
+# Installs mmmpm with the installers of a release before the release is published. If this fails,
+# nothing is published. Called by release.yml, see `global-artifacts-jobs` in dist-workspace.toml.
+name: Check installers
+
+on:
+  workflow_call:
+    inputs:
+      # What dist is going to release, as JSON
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # release.yml builds the installers at the same time as this workflow runs, so it needs its own.
+  installers:
+    name: Build installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: cargo-dist-cache
+          path: ~/.cargo/bin/
+      # The installers contain the checksums of the archives.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: artifacts-*
+          path: target/distrib/
+          merge-multiple: true
+      - name: Build installers
+        env:
+          TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+        run: |
+          chmod +x ~/.cargo/bin/dist
+          dist build --artifacts=global --tag "$TAG"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-to-check
+          path: target/distrib/mmmpm-installer.*
+          if-no-files-found: error
+
+  install:
+    name: Install (${{ matrix.os }})
+    needs: installers
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers-to-check
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: artifacts-build-local-*
+          path: release
+          merge-multiple: true
+      - name: Install and run mmmpm
+        shell: bash
+        env:
+          VERSION: ${{ fromJson(inputs.plan).releases[0].app_version }}
+        run: scripts/check_installer.sh release "$VERSION"
