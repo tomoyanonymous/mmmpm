@@ -201,6 +201,7 @@ pub fn unpack(archive: &Path, directory: &Path) -> Result<Vec<String>, ArchiveEr
     let content = GzDecoder::new(file).take(2 * MAX_UNPACKED_SIZE);
     let mut archive = Archive::new(content);
     let entries = archive.entries().map_err(ArchiveError::Read)?;
+    let mut total = 0u64;
     let unpacked = entries.map(|entry| {
         let mut entry = entry.map_err(ArchiveError::Read)?;
         let path = String::from_utf8(entry.path_bytes().into_owned()).map_err(|error| {
@@ -212,7 +213,10 @@ pub fn unpack(archive: &Path, directory: &Path) -> Result<Vec<String>, ArchiveEr
         }
         validate_package_path(&path)?;
         let target = directory.join(&path);
-        let size = entry.size();
+        total = total.saturating_add(entry.size());
+        if total > MAX_UNPACKED_SIZE {
+            return Err(ArchiveError::TooLarge);
+        }
         let written = |entry: &mut dyn Read| {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
@@ -221,20 +225,9 @@ pub fn unpack(archive: &Path, directory: &Path) -> Result<Vec<String>, ArchiveEr
             io::copy(entry, &mut File::create_new(&target)?)
         };
         written(&mut entry).map_err(FileError::at(FileOperation::Write, &target))?;
-        Ok((path, size))
+        Ok(path)
     });
-    let (paths, _) = unpacked.into_iter().try_fold(
-        (Vec::new(), 0u64),
-        |(mut paths, total), entry: Result<(String, u64), ArchiveError>| {
-            let (path, size) = entry?;
-            let total = total.saturating_add(size);
-            if total > MAX_UNPACKED_SIZE {
-                return Err(ArchiveError::TooLarge);
-            }
-            paths.push(path);
-            Ok((paths, total))
-        },
-    )?;
+    let paths = unpacked.collect::<Result<Vec<_>, _>>()?;
     validate_package_paths(paths.iter().map(String::as_str))?;
     Ok(paths)
 }
@@ -335,6 +328,25 @@ mod tests {
         let paths = unpack(packed.path(), &target).unwrap();
         assert_eq!(paths, ["main.mmm", &long]);
         assert_eq!(fs::read_to_string(target.join(&long)).unwrap(), "rain");
+    }
+
+    #[test]
+    fn too_large_file_is_not_written() {
+        let archive = NamedTempFile::new().unwrap();
+        let mut header = Header::new_gnu();
+        header.set_path("large").unwrap();
+        header.set_size(MAX_UNPACKED_SIZE + 1);
+        header.set_cksum();
+        // Only the header is there, because the declared size decides.
+        let mut encoder = GzEncoder::new(&archive, Compression::fast());
+        io::Write::write_all(&mut encoder, header.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            unpack(archive.path(), target.path()),
+            Err(ArchiveError::TooLarge)
+        ));
+        assert!(!target.path().join("large").exists());
     }
 
     /// Archive with entries that `pack` never writes.

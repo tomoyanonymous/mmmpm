@@ -42,8 +42,8 @@ This document collects API proposals, data formats, signatures, verification rul
 This follows [Cargo](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#specifying-dependencies-from-git-repositories), which also records the commit in its lock file. Cargo additionally accepts branches and short hashes.
 
 ### Registry dependencies
-- A dependency is a version requirement: `my-synth = "^1.0"`. A project has one version of each package, so all requirements for a name have to agree. The client takes the locked version if it fits, and otherwise the newest one. It tries older versions if the newest ones conflict. Yanked versions are only used if they are locked.
-- A project uses one registry, whose URL is in `mmmpm.lock`: `source = "registry+<url>"`. For the first package, the order is `--registry`, `MMMPM_REGISTRY`, and the default. A policy for several registries is the subject of ADR-0004.
+- A dependency is a version requirement: `my-synth = "^1.0"`. A project has one version of each package, so all requirements for a name have to agree. The client takes the locked version if it fits, and otherwise the newest one. It tries older versions if the newest ones conflict, also with a local or git package of the project. Yanked versions are only used if they are locked.
+- A project uses one registry, whose URL is in `mmmpm.lock`: `source = "registry+<url>"`. The URL cannot contain a user name or a password. For the first package, the order is `--registry`, `MMMPM_REGISTRY`, and the default. A policy for several registries is the subject of ADR-0004.
 - The lock file has the digest of each `release` and of the name record that is its `owner`. A locked release is checked only against its digest. For another version, the chain of name records has to contain the locked owner without a later `reset`.
 - The client resolves with the signed dependencies of a release, not with the manifest in its archive.
 - A package is stored in `~/.mmmpm/cache/registry/<release digest>`. If all locked packages are there, no network access is needed.

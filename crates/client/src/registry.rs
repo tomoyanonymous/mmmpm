@@ -32,6 +32,9 @@ const DEFAULT_REGISTRY: &str = "https://registry.mimium.org";
 pub enum RegistryError {
     #[error("'{0}' is not the http or https URL of a registry")]
     InvalidUrl(String),
+    // The URL is left out, so that the password does not get into a log.
+    #[error("The URL of a registry must not contain a user name or a password, because it is written to mmmpm.lock and to signed records")]
+    Credentials,
     #[error("Failed to reach the registry {registry}")]
     Request {
         registry: String,
@@ -84,7 +87,14 @@ impl Registry {
             .map(str::to_string)
             .or_else(|| env::var(REGISTRY_ENV).ok())
             .unwrap_or_else(|| DEFAULT_REGISTRY.to_string());
-        let valid = Url::parse(&url).is_ok_and(|parsed| {
+        let parsed = Url::parse(&url);
+        if parsed
+            .as_ref()
+            .is_ok_and(|parsed| !parsed.username().is_empty() || parsed.password().is_some())
+        {
+            return Err(RegistryError::Credentials);
+        }
+        let valid = parsed.is_ok_and(|parsed| {
             matches!(parsed.scheme(), "http" | "https")
                 && parsed.query().is_none()
                 && parsed.fragment().is_none()
@@ -312,5 +322,16 @@ mod tests {
             .for_each(|text| {
                 assert!(matches!(url(text), Err(RegistryError::InvalidUrl(_))));
             });
+        [
+            "https://bob:secret@example.com",
+            "https://token@example.com",
+            "https://:secret@example.com",
+        ]
+        .iter()
+        .for_each(|text| {
+            let error = url(text).unwrap_err().to_string();
+            assert!(error.contains("must not contain"), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        });
     }
 }

@@ -250,18 +250,15 @@ async fn resolve_registry_packages(
     registry: &Registry,
     lock: &PackageLock,
 ) -> Result<Resolution, ResolveError> {
-    check_registry_names(&found.packages, project_name, &found.requirements, registry)?;
-    let fetched = fetch(registry, lock, &found.requirements)
+    let reserved = found
+        .packages
+        .iter()
+        .map(|(name, package)| (module_name(name), package.location()))
+        .chain([(module_name(project_name), "this project".to_string())])
+        .collect();
+    let fetched = fetch(registry, lock, &found.requirements, reserved)
         .await
         .map_err(Box::new)?;
-    fetched.values().try_for_each(|package| {
-        check_registry_names(
-            &found.packages,
-            project_name,
-            &package.requirements,
-            registry,
-        )
-    })?;
     let fetched = fetched
         .into_iter()
         .map(|(name, package)| (name, from_registry(package, registry)));
@@ -281,30 +278,6 @@ fn from_registry(package: FetchedPackage, registry: &Registry) -> ResolvedPackag
         }),
         other_sources: BTreeSet::new(),
     }
-}
-
-/// Reject packages from the registry whose names belong to other packages of the project.
-fn check_registry_names(
-    packages: &Resolution,
-    project_name: &str,
-    requirements: &[Requirement],
-    registry: &Registry,
-) -> Result<(), ResolveError> {
-    requirements.iter().try_for_each(|requirement| {
-        let name = requirement.name.clone();
-        let required_by = requirement.required_by.clone();
-        if name == project_name {
-            return Err(ResolveError::SameNameAsProject { name, required_by });
-        }
-        packages.get(&name).map_or(Ok(()), |known| {
-            Err(ResolveError::ConflictingSources {
-                name,
-                known: known.location(),
-                found: registry.url().to_string(),
-                required_by,
-            })
-        })
-    })
 }
 
 fn resolve_dependencies(

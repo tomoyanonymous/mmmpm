@@ -6,6 +6,7 @@
 //! It works only on data that is already loaded. If something is missing, it says what, and the
 //! caller loads that and starts again.
 
+use mmmpm_common::module_name;
 use mmmpm_common::release::ReleaseDependency;
 use semver::{Version, VersionReq};
 use std::cell::Cell;
@@ -27,6 +28,8 @@ pub struct Requirement {
 /// What is known about the packages in the registry
 #[derive(Debug, Clone, Default)]
 pub struct Index {
+    /// Module names that packages from other sources use, with a description of the source
+    pub reserved: BTreeMap<String, String>,
     /// Versions in the lock file
     pub locked: BTreeMap<String, Version>,
     /// Versions that can be selected
@@ -63,6 +66,14 @@ pub enum Conflict {
         required_by: String,
         selected: Version,
     },
+    #[error(
+        "Conflicting sources for '{name}': {known} and the registry (required by '{required_by}')"
+    )]
+    OtherSource {
+        name: String,
+        known: String,
+        required_by: String,
+    },
     #[error("Found no matching versions after {MAX_ATTEMPTS} attempts. Use narrower version requirements")]
     TooManyAttempts,
 }
@@ -91,6 +102,13 @@ fn search(
     let Some((next, rest)) = pending.split_first() else {
         return Ok(selected);
     };
+    if let Some(known) = index.reserved.get(&module_name(&next.name)) {
+        return Err(Unsolved::Conflict(Conflict::OtherSource {
+            name: next.name.clone(),
+            known: known.clone(),
+            required_by: next.required_by.clone(),
+        }));
+    }
     if let Some(version) = selected.get(&next.name) {
         return if next.version_req.matches(version) {
             search(index, selected, rest, attempts)
@@ -284,6 +302,24 @@ mod tests {
         let message = conflict.to_string();
         assert!(message.contains("'a' needs 'shared'"), "{message}");
         assert!(message.contains("'b' needs '^1'"), "{message}");
+    }
+
+    #[test]
+    fn older_version_avoids_a_package_from_another_source() {
+        let mut index = index(&[
+            ("my-synth", "2.0.0", &[("my-reverb", "*")]),
+            ("my-synth", "1.0.0", &[]),
+            ("my-reverb", "1.0.0", &[]),
+        ]);
+        index
+            .reserved
+            .insert("my_reverb".to_string(), "../reverb".to_string());
+        let selection = solve(&index, &[requirement("my-synth", "*")]);
+        assert_eq!(versions(selection), ["my-synth 1.0.0"]);
+        assert!(matches!(
+            solve(&index, &[requirement("my-synth", "^2")]),
+            Err(Unsolved::Conflict(Conflict::OtherSource { known, .. })) if known == "../reverb"
+        ));
     }
 
     #[test]

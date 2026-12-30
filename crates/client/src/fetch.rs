@@ -92,8 +92,6 @@ pub struct FetchedPackage {
     pub release: Digest,
     /// Digest of the name record that is the owner of the name
     pub owner: Digest,
-    /// Dependencies, as signed in the release
-    pub requirements: Vec<Requirement>,
 }
 
 /// Release that can be installed, with the owner to pin
@@ -114,13 +112,16 @@ struct KnownName {
 
 /// Select versions for the requirements, and download the packages that are not in the cache.
 ///
-/// Versions in the lock file are kept if they satisfy the requirements.
+/// Versions in the lock file are kept if they satisfy the requirements. `reserved` has the module
+/// names that packages from other sources use, with a description of each source.
 pub async fn fetch(
     registry: &Registry,
     lock: &PackageLock,
     requirements: &[Requirement],
+    reserved: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, FetchedPackage>, FetchError> {
     let mut index = Index {
+        reserved,
         locked: lock
             .registry_packages()
             .map(|(package, _)| (package.name.clone(), package.version.clone()))
@@ -302,15 +303,6 @@ async fn install(registry: &Registry, known: KnownRelease) -> Result<FetchedPack
         root,
         release: known.digest,
         owner: known.owner,
-        requirements: release
-            .dependencies
-            .iter()
-            .map(|dependency| Requirement {
-                name: dependency.name.clone(),
-                version_req: dependency.version_req.clone(),
-                required_by: release.name.clone(),
-            })
-            .collect(),
     })
 }
 
