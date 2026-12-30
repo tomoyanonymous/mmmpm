@@ -7,6 +7,10 @@
 #
 # The database is dumped first. A release becomes visible only after its files are stored, so the
 # files copied afterwards include all files that the dump refers to.
+#
+# "set -e" does not work everywhere: a command that fails in a condition, or in a function that is
+# called as $(function), does not stop the script. Functions with several steps therefore return
+# their result in a variable.
 set -euo pipefail
 
 : "${BACKUP_DESTINATION:=/backup}"
@@ -67,10 +71,9 @@ dumps() {
     { rclone lsf "$DESTINATION/db" --files-only --include '*.dump' || [ $? -eq 3 ]; } | sort
 }
 
-newest_dump() {
-    newest=$(dumps | tail -n 1)
-    [ -n "$newest" ] || fail "There is no backup in $DESTINATION"
-    echo "$newest"
+find_newest_dump() { # sets $dump
+    dump=$(dumps | tail -n 1)
+    [ -n "$dump" ] || fail "There is no backup in $DESTINATION"
 }
 
 fetch_dump() { # <dump>
@@ -113,22 +116,20 @@ verify() { # <dump> [--content]
 }
 
 # Number of registered names. A server that never started has no tables, and an interrupted
-# restoration leaves no database. Results are assigned first, because "set -e" ignores a failed
-# command in the condition of "if".
-count_names() {
+# restoration leaves no database.
+count_names() { # sets $names
+    names=0
     exists=$(query postgres "SELECT count(*) FROM pg_database WHERE datname = '$PGDATABASE'")
     if [ "$exists" -eq 1 ]; then
         exists=$(query "$PGDATABASE" "SELECT count(to_regclass('works'))")
     fi
     if [ "$exists" -eq 1 ]; then
-        query "$PGDATABASE" "SELECT count(*) FROM works"
-    else
-        echo 0
+        names=$(query "$PGDATABASE" "SELECT count(*) FROM works")
     fi
 }
 
 backup() {
-    names=$(count_names)
+    count_names
     if [ "$names" -eq 0 ]; then
         # An empty dump would be the newest one, and hide the dump to restore.
         old=$(dumps)
@@ -156,7 +157,7 @@ backup() {
 restore() { # <dump> [--replace]
     others=$(query postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = '$PGDATABASE'")
     [ "$others" -eq 0 ] || fail "The database is in use. Stop the server first"
-    names=$(count_names)
+    count_names
     [ "$names" -eq 0 ] || [ "${2:-}" = --replace ] ||
         fail "The registry has $names names. Use --replace to delete them"
     fetch_dump "$1"
@@ -228,7 +229,7 @@ case ${1:-} in
     list) dumps ;;
     verify)
         lock
-        dump=$(newest_dump)
+        find_newest_dump
         verify "$dump" "${2:-}"
         ;;
     restore)
@@ -236,7 +237,8 @@ case ${1:-} in
         if [ "${2:-}" = --replace ]; then
             restore "${3:?Name the dump to restore}" --replace
         else
-            dump=${2:-$(newest_dump)}
+            dump=${2:-}
+            [ -n "$dump" ] || find_newest_dump
             restore "$dump"
         fi
         ;;

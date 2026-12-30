@@ -1,5 +1,7 @@
 # Operations Documentation
 
+[Run a registry](deployment.md) describes the installation, backups, monitoring and updates.
+
 ## Commands for the operator
 
 `mmmpm-server` without arguments runs the registry. The other commands change the registry directly, and need the same environment variables as the server, above all `DATABASE_URL`, `MMMPM_REGISTRY_URL` and `MMMPM_STORAGE`. The server can keep running. See [ADR-0008](../adr/0008-yanking-and-removal.md).
@@ -20,11 +22,3 @@ mmmpm-server reset-owner request.json
 - If `remove` could not delete all files, correct the cause and repeat it. It also names other releases that have the same files, which stay available.
 - A removal cannot be undone. If a content delivery network is in front of the storage, delete the files from its cache too.
 - Before `reset-owner`, find out by other means than the request that the person is the author. Compare the new key with them.
-
-## Plans
-
-This directory will contain:
-- Deployment guides
-- Infrastructure setup
-- Operational procedures
-- Monitoring and maintenance guides

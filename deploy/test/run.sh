@@ -96,7 +96,7 @@ compose exec -T backup mmmpm-backup restore --replace "$newest"
 
 step "Notice a lost database"
 compose stop postgres
-expect_failure "connect" compose exec -T backup mmmpm-backup backup
+expect_failure "psql: error" compose exec -T backup mmmpm-backup backup
 compose up -d --wait postgres
 compose exec -T postgres psql -q -U mmmpm mmmpm_registry -c 'TRUNCATE works CASCADE'
 expect_failure "Was the database lost?" compose exec -T backup mmmpm-backup backup
