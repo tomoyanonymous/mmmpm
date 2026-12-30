@@ -27,7 +27,7 @@ You need a machine with Docker Engine 27 or later, the Compose plugin, and a dom
    chmod 600 .env backup.env
    ```
 
-   If the files of releases stay on the machine, set `MMMPM_MAX_REGISTRY_TOTAL` below the free space. Before the registry is public, also set up the [protection against abuse](README.md#protection-against-abuse).
+   If the files of releases stay on the machine, set `MMMPM_MAX_REGISTRY_TOTAL` below the free space. Before the registry is public, also set up the [protection against abuse](README.md#protection-against-abuse), and write a policy for authors. `MMMPM_POLICY_FILE` in `.env` is its path on the machine. To change the policy later, edit the file, change `MMMPM_POLICY_VERSION`, and run `docker compose up -d server`.
 
 4. Start the registry, and check it:
 
@@ -54,7 +54,7 @@ To move an existing registry from the volume to a bucket, stop the server, back 
 
 The `backup` service runs once a day, and when it starts. After a failure it tries again every hour. It does nothing until the first name is registered. Each run
 
-1. dumps the database,
+1. dumps the whole database, including the agreements of authors to the policy,
 2. copies new files of releases to `files/sha256/<digest>`,
 3. loads the dump into a temporary database, and checks that the backup has all files that its releases need,
 4. stores the dump as `db/<time>.dump`, and deletes dumps that are older than 30 days. It never deletes files of releases.
@@ -65,7 +65,7 @@ Signed releases cannot be created again by the operator, so put the backup in **
 
 Someone who takes over the machine can also delete the backup. If the service allows it, protect the bucket with a rule against early deletion, such as the [bucket locks of R2](https://developers.cloudflare.com/r2/buckets/bucket-locks/). It has to be shorter than `BACKUP_KEEP_DAYS`.
 
-`.env` and `backup.env` are not in the backup. Keep a copy in a password manager.
+`.env`, `backup.env` and the file with the policy are not in the backup. Keep a copy, the first two in a password manager.
 
 ```bash
 docker compose exec backup mmmpm-backup backup             # back up now

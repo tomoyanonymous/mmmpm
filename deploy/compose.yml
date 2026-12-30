@@ -51,10 +51,19 @@ services:
       MMMPM_MAX_REGISTRY_TOTAL:
       MMMPM_TURNSTILE_SITE_KEY:
       MMMPM_TURNSTILE_SECRET_KEY:
+      # The variable in .env is the path outside of the container.
+      MMMPM_POLICY_FILE: ${MMMPM_POLICY_FILE:+/etc/mmmpm/policy.txt}
+      MMMPM_POLICY_VERSION:
       # Clients cannot reach the server without Caddy, because its port is not published.
       MMMPM_TRUST_PROXY: "true"
     volumes:
       - files:/data/files
+      - type: bind
+        source: ${MMMPM_POLICY_FILE:-/dev/null}
+        target: /etc/mmmpm/policy.txt
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       postgres:
         condition: service_healthy
