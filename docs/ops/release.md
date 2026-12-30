@@ -8,7 +8,7 @@ A release contains archives of `mmmpm` for all systems for which mimium has rele
 
 The repository has to be public, because the installers download the files without signing in.
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge this into `main`. For the first release, also remove the sentence in the README that says that there is none.
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge this into `main`.
 2. Open "Release" on the "Actions" page of the repository, and select "Run workflow" on `main`. The tag `dry-run` builds and checks everything without publishing it.
 3. Run it again with the tag `v<version>`, such as `v0.1.0`. The tag has to match `Cargo.toml`. The workflow creates the tag and the GitHub release. A version such as `0.1.0-rc.1` becomes a prerelease, which the commands in the README do not install.
 
