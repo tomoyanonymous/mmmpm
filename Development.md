@@ -186,6 +186,14 @@ cd migration && cargo run -- generate <migration_name>
 
 This creates a file in `migration/src/` with a timestamp prefix.
 
+Do not change, rename or delete a migration after the first deployment of a registry, because its database records which ones were applied. Add a new one instead.
+
+Before that, all migrations were combined into one. If the server reports that a migration file is missing, your local database is from before this. Create its tables again, which deletes all data in it:
+
+```bash
+cargo run -p migration -- fresh
+```
+
 ## Development Utilities
 
 ### Seeding Development Data
