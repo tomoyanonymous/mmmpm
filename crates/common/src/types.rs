@@ -152,21 +152,32 @@ pub struct PackageManifest {
     /// Dependencies by package name
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub dependencies: BTreeMap<String, Dependency>,
-    /// Native plugins, one for each supported system
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub plugins: Vec<PluginFile>,
+    /// Native plugin, built for each supported system
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginConfig>,
 }
 
-/// Native plugin declared as `[[plugins]]` in mmmpm.toml
+/// Part of [`PluginConfig::dir`] that stands for the target triple of a system
+pub const TARGET_PLACEHOLDER: &str = "{target}";
+
+/// Native plugin declared as `[plugin]` in mmmpm.toml
+///
+/// The files are found by the usual names of shared libraries on each system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PluginFile {
-    /// Rust target triple of the system on which the plugin runs
-    pub target: String,
+pub struct PluginConfig {
+    /// Name of the library, like `lib.name` of cargo
+    pub name: String,
     /// Identifier of the plugin ABI, as printed by `mimium-cli --print-plugin-abi`
     pub abi: String,
-    /// Shared library, relative to the manifest, with `/` as separator
-    pub file: String,
+    /// Directory of the library for each system, relative to the manifest and with `/` as
+    /// separator. It contains [`TARGET_PLACEHOLDER`].
+    #[serde(default = "default_plugin_dir")]
+    pub dir: String,
+}
+
+fn default_plugin_dir() -> String {
+    format!("plugins/{TARGET_PLACEHOLDER}")
 }
 
 impl Default for PackageManifest {
@@ -184,7 +195,7 @@ impl Default for PackageManifest {
             mimium_req: None,
             assets: Vec::new(),
             dependencies: BTreeMap::new(),
-            plugins: Vec::new(),
+            plugin: None,
         }
     }
 }

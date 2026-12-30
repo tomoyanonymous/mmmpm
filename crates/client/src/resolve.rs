@@ -265,7 +265,7 @@ fn with_local_plugins(packages: Resolution, mimium: &Mimium) -> Result<Resolutio
                 &package.root,
                 &name,
                 &manifest.version,
-                &manifest.plugins,
+                manifest.plugin.as_ref(),
                 mimium,
             )
             .map_err(|source| ResolveError::Plugin {

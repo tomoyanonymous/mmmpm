@@ -11,7 +11,7 @@ use crate::mimium::{Mimium, MimiumError};
 use crate::prompt::{can_ask, confirm};
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::path::{validate_package_path, PackagePathError};
-use mmmpm_common::{module_name, PluginFile};
+use mmmpm_common::{module_name, PluginConfig, TARGET_PLACEHOLDER};
 use object::read::NameOrOrdinal;
 use object::{Architecture, BinaryFormat, Object, ObjectKind};
 use semver::Version;
@@ -114,13 +114,17 @@ pub enum PluginError {
     Mimium(#[from] MimiumError),
     #[error(transparent)]
     Unsupported(#[from] Box<UnsupportedSystem>),
-    #[error("The file of a native plugin has an invalid path")]
+    #[error("The directory of the native plugin is not valid")]
     Path(#[from] PackagePathError),
-    #[error("The native plugin {} does not exist. Build it first", .0.display())]
+    #[error("The name '{0}' of the native plugin can only contain letters, numbers, hyphens and underscores")]
+    Name(String),
+    #[error("The directory '{0}' of the native plugin has to contain '{TARGET_PLACEHOLDER}', which stands for the target triple of each system")]
+    NoPlaceholder(String),
+    #[error("The native plugin {} does not exist. Build it for this system first", .0.display())]
     Missing(PathBuf),
     #[error("The native plugin {} is outside of its package", .0.display())]
     Outside(PathBuf),
-    #[error("mmmpm does not know the target '{found}' of a native plugin. It knows: {}", TARGETS.map(|(target, ..)| target).join(", "))]
+    #[error("mmmpm does not know the target '{found}' of a native plugin. It knows: {}", known_targets().collect::<Vec<_>>().join(", "))]
     UnknownTarget { found: String },
     #[error("{} is not a shared library", .path.display())]
     NotLibrary {
@@ -171,44 +175,142 @@ pub fn select<T>(
         })
 }
 
-/// Plugin for this system of a package in a local directory, if the package has any plugins
+/// Plugin for this system of a package in a local directory, if the package has one
 pub fn local_plugin(
     root: &Path,
     name: &str,
     version: &Version,
-    plugins: &[PluginFile],
+    config: Option<&PluginConfig>,
     mimium: &Mimium,
 ) -> Result<Option<PathBuf>, PluginError> {
-    if plugins.is_empty() {
+    let Some(config) = config else {
         return Ok(None);
+    };
+    let host = PluginSystem::host(mimium)?;
+    let built = PluginSystem {
+        target: host.target.clone(),
+        abi: config.abi.clone(),
+    };
+    let path = library_path(config, &host.target)?;
+    select(name, version, &host, [(built, ())])?;
+    let file = root.join(&path);
+    if !file.is_file() {
+        return Err(PluginError::Missing(file));
     }
-    let systems = plugins.iter().map(|plugin| {
-        let system = PluginSystem {
-            target: plugin.target.clone(),
-            abi: plugin.abi.clone(),
-        };
-        (system, plugin)
-    });
-    let plugin = select(name, version, &PluginSystem::host(mimium)?, systems)?;
-    plugin_path(root, plugin).map(Some)
+    inside_of(root, &file).map(Some)
 }
 
-/// Canonical path of a plugin, which has to be a file inside of its package.
-pub fn plugin_path(root: &Path, plugin: &PluginFile) -> Result<PathBuf, PluginError> {
-    validate_package_path(&plugin.file)?;
-    let path = root.join(&plugin.file);
-    if !path.is_file() {
-        return Err(PluginError::Missing(path));
+/// Shared library that was built for one system
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltPlugin {
+    pub target: &'static str,
+    /// Path in the package, with `/` as separator
+    pub path: String,
+    /// Canonical path on this computer
+    pub file: PathBuf,
+}
+
+/// Find the libraries of a package for all systems. There is at least one.
+pub fn built_plugins(root: &Path, config: &PluginConfig) -> Result<Vec<BuiltPlugin>, PluginError> {
+    refuse_unknown_targets(root, config)?;
+    let paths = known_targets()
+        .map(|target| Ok((target, library_path(config, target)?)))
+        .collect::<Result<Vec<_>, PluginError>>()?;
+    let plugins = paths
+        .into_iter()
+        .filter(|(_, path)| root.join(path).is_file())
+        .map(|(target, path)| {
+            let file = inside_of(root, &root.join(&path))?;
+            Ok(BuiltPlugin { target, path, file })
+        })
+        .collect::<Result<Vec<_>, PluginError>>()?;
+    if plugins.is_empty() {
+        Err(PluginError::Missing(
+            root.join(library_path(config, HOST_TARGET)?),
+        ))
+    } else {
+        Ok(plugins)
     }
+}
+
+/// Target triples of the systems for which plugins can be published
+pub fn known_targets() -> impl Iterator<Item = &'static str> {
+    TARGETS.iter().map(|(target, ..)| *target)
+}
+
+/// Path of the library for a system in its package, such as
+/// `plugins/aarch64-apple-darwin/libmy_synth.dylib`.
+pub fn library_path(config: &PluginConfig, target: &str) -> Result<String, PluginError> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    if config.name.is_empty() || !config.name.chars().all(is_name) {
+        return Err(PluginError::Name(config.name.clone()));
+    }
+    if !config.dir.contains(TARGET_PLACEHOLDER) {
+        return Err(PluginError::NoPlaceholder(config.dir.clone()));
+    }
+    // Cargo replaces hyphens in the names of libraries, too.
+    let name = config.name.replace('-', "_");
+    let file = if target.contains("-windows-") {
+        format!("{name}.dll")
+    } else if target.contains("-apple-") {
+        format!("lib{name}.dylib")
+    } else {
+        format!("lib{name}.so")
+    };
+    let directory = config.dir.replace(TARGET_PLACEHOLDER, target);
+    let path = format!("{}/{file}", directory.trim_end_matches('/'));
+    validate_package_path(&path)?;
+    Ok(path)
+}
+
+/// Stop at a library in a directory with an unknown triple, such as `x86_64-linux`.
+///
+/// It would be left out otherwise, and a release cannot get it later.
+fn refuse_unknown_targets(root: &Path, config: &PluginConfig) -> Result<(), PluginError> {
+    let parent = config
+        .dir
+        .split('/')
+        .take_while(|part| !part.contains(TARGET_PLACEHOLDER))
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let names = match fs::read_dir(&parent) {
+        // Without the directory, there are no libraries at all.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| entry.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .map_err(FileError::at(FileOperation::Read, &parent))?,
+    };
+    let (before, after) = config
+        .dir
+        .split('/')
+        .find_map(|part| part.split_once(TARGET_PLACEHOLDER))
+        .unwrap_or_default();
+    names
+        .iter()
+        .filter_map(|name| name.to_str()?.strip_prefix(before)?.strip_suffix(after))
+        .filter(|target| !known_targets().any(|known| known == *target))
+        .find(|target| library_path(config, target).is_ok_and(|path| root.join(path).is_file()))
+        .map_or(Ok(()), |target| {
+            Err(PluginError::UnknownTarget {
+                found: target.to_string(),
+            })
+        })
+}
+
+/// Canonical path of a file, which has to be inside of its package.
+fn inside_of(root: &Path, path: &Path) -> Result<PathBuf, PluginError> {
     let canonical = |path: &Path| {
         path.canonicalize()
             .map_err(FileError::at(FileOperation::Read, path))
     };
-    let file = canonical(&path)?;
+    let file = canonical(path)?;
     if file.starts_with(canonical(root)?) {
         Ok(file)
     } else {
-        Err(PluginError::Outside(path))
+        Err(PluginError::Outside(path.to_path_buf()))
     }
 }
 
@@ -399,27 +501,79 @@ mod tests {
         assert!(message.contains("aarch64-apple-darwin"), "{message}");
     }
 
+    fn config(name: &str, dir: &str) -> PluginConfig {
+        PluginConfig {
+            name: name.to_string(),
+            abi: "1".to_string(),
+            dir: dir.to_string(),
+        }
+    }
+
+    fn write(path: PathBuf) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+
+    #[test]
+    fn library_has_the_name_that_cargo_gives_it() {
+        let path = |target| library_path(&config("my-synth", "target/{target}/release"), target);
+        assert_eq!(
+            path("x86_64-unknown-linux-gnu").unwrap(),
+            "target/x86_64-unknown-linux-gnu/release/libmy_synth.so"
+        );
+        assert_eq!(
+            path("aarch64-apple-darwin").unwrap(),
+            "target/aarch64-apple-darwin/release/libmy_synth.dylib"
+        );
+        assert_eq!(
+            path("x86_64-pc-windows-msvc").unwrap(),
+            "target/x86_64-pc-windows-msvc/release/my_synth.dll"
+        );
+        let invalid = |name, dir| library_path(&config(name, dir), HOST_TARGET).unwrap_err();
+        assert!(matches!(invalid("a/b", "{target}"), PluginError::Name(_)));
+        assert!(matches!(invalid("a", "x"), PluginError::NoPlaceholder(_)));
+        assert!(matches!(invalid("a", "../{target}"), PluginError::Path(_)));
+    }
+
+    #[test]
+    fn libraries_are_found_for_all_systems() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = config("synth", "build/{target}/release");
+        let find = || {
+            built_plugins(root, &config)
+                .map(|found| found.iter().map(|plugin| plugin.target).collect::<Vec<_>>())
+        };
+        assert!(matches!(find(), Err(PluginError::Missing(_))));
+        write(root.join("build/x86_64-pc-windows-msvc/release/synth.dll"));
+        write(root.join("build/aarch64-apple-darwin/release/libsynth.dylib"));
+        // Other directories of cargo, and a library with the name of another system
+        write(root.join("build/release/libsynth.so"));
+        write(root.join("build/x86_64-apple-darwin/release/libsynth.so"));
+        assert_eq!(
+            find().unwrap(),
+            ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+        );
+        write(root.join("build/x86_64-linux/release/libsynth.so"));
+        assert!(
+            matches!(find(), Err(PluginError::UnknownTarget { found }) if found == "x86_64-linux")
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn plugin_stays_inside_of_its_package() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("package");
-        fs::create_dir(&root).unwrap();
-        fs::write(temp.path().join("other.so"), "").unwrap();
-        let path = |file: &str| {
-            let plugin = PluginFile {
-                target: HOST_TARGET.to_string(),
-                abi: "1".to_string(),
-                file: file.to_string(),
-            };
-            plugin_path(&root, &plugin)
-        };
-        assert!(matches!(path("../other.so"), Err(PluginError::Path(_))));
-        assert!(matches!(path("a.so"), Err(PluginError::Missing(_))));
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("../other.so", root.join("link.so")).unwrap();
-            assert!(matches!(path("link.so"), Err(PluginError::Outside(_))));
-        }
+        let config = config("synth", "{target}");
+        let path = root.join(library_path(&config, HOST_TARGET).unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write(temp.path().join("other.so"));
+        std::os::unix::fs::symlink(temp.path().join("other.so"), &path).unwrap();
+        assert!(matches!(
+            built_plugins(&root, &config),
+            Err(PluginError::Outside(_))
+        ));
     }
 
     #[test]

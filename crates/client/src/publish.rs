@@ -3,7 +3,7 @@
 use crate::archive::{ArchiveError, PackageFile, PackageFiles};
 use crate::error::{FileError, FileOperation};
 use crate::key::{author_public_key, author_signing_key, KeyError};
-use crate::plugin::{check_plugin, plugin_path, PluginError};
+use crate::plugin::{built_plugins, check_plugin, known_targets, BuiltPlugin, PluginError};
 use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
@@ -16,15 +16,13 @@ use mmmpm_common::release::{
     Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseError, ReleaseMetadata,
     ReleaseVersion,
 };
-use mmmpm_common::{
-    validate_package_name, Dependency, PackageManifest, PackageNameError, PluginFile,
-};
+use mmmpm_common::{validate_package_name, Dependency, PackageManifest, PackageNameError};
 use semver::Version;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use thiserror::Error;
 
 /// Failure to publish a package
@@ -80,7 +78,11 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let dependencies = registry_dependencies(&manifest)?;
     let registry = Registry::select(registry)?;
 
-    let plugin_paths: Vec<&str> = manifest.plugins.iter().map(|p| p.file.as_str()).collect();
+    let built = match &manifest.plugin {
+        Some(config) => built_plugins(&root, config)?,
+        None => Vec::new(),
+    };
+    let plugin_paths: Vec<&str> = built.iter().map(|plugin| plugin.path.as_str()).collect();
     let files = PackageFiles::collect(&root, &manifest.assets)?.without(&plugin_paths);
     check_required_files(&manifest, &files)?;
     let archive = files.pack()?;
@@ -90,19 +92,19 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         .iter()
         .map(|file| artifact(ArtifactKind::Asset, &file.source, Some(file)))
         .collect::<Result<Vec<_>, _>>()?;
-    let plugins = manifest
-        .plugins
+    let abi = manifest.plugin.as_ref().map(|config| config.abi.as_str());
+    let plugins = built
         .iter()
-        .map(|plugin| plugin_artifact(&root, plugin))
+        .map(|plugin| plugin_artifact(plugin, abi))
         .collect::<Result<Vec<_>, _>>()?;
     print_summary(&manifest, &files, &package, &assets);
-    print_plugins(&manifest.plugins, &plugins);
+    print_plugins(abi, &built, &plugins);
     let sources = std::iter::once(archive.path())
         .chain(files.assets.iter().map(|file| file.source.as_path()))
-        .chain(plugins.iter().map(|(_, source)| source.as_path()));
+        .chain(built.iter().map(|plugin| plugin.file.as_path()));
     let artifacts: Vec<Artifact> = std::iter::once(package)
         .chain(assets)
-        .chain(plugins.iter().map(|(artifact, _)| artifact.clone()))
+        .chain(plugins)
         .collect();
     let uploads = uploads(&artifacts, sources);
     let draft = Release {
@@ -301,21 +303,19 @@ fn artifact(
     })
 }
 
-/// Checked native plugin, with its place on this computer
-fn plugin_artifact(root: &Path, plugin: &PluginFile) -> Result<(Artifact, PathBuf), PublishError> {
-    let source = plugin_path(root, plugin)?;
-    check_plugin(&source, &plugin.target)?;
-    let (digest, size) = digest_of_file(&source)?;
-    let artifact = Artifact {
+/// Artifact of a native plugin, after checking the file
+fn plugin_artifact(plugin: &BuiltPlugin, abi: Option<&str>) -> Result<Artifact, PublishError> {
+    check_plugin(&plugin.file, plugin.target)?;
+    let (digest, size) = digest_of_file(&plugin.file)?;
+    Ok(Artifact {
         kind: ArtifactKind::Plugin,
         digest,
         size,
         media_type: "application/octet-stream".to_string(),
         path: None,
-        target: Some(plugin.target.clone()),
-        abi: Some(plugin.abi.clone()),
-    };
-    Ok((artifact, source))
+        target: Some(plugin.target.to_string()),
+        abi: abi.map(str::to_string),
+    })
 }
 
 fn digest_of_file(path: &Path) -> Result<(Digest, u64), FileError> {
@@ -392,15 +392,21 @@ fn print_summary(
     }
 }
 
-fn print_plugins(files: &[PluginFile], plugins: &[(Artifact, PathBuf)]) {
-    if !plugins.is_empty() {
-        println!("Native plugins:");
-        files.iter().zip(plugins).for_each(|(file, (artifact, _))| {
-            println!(
-                "  {} for {} with the plugin ABI '{}' ({} bytes)",
-                file.file, file.target, file.abi, artifact.size
-            )
-        });
+/// List the plugins, and the systems without one, because a release cannot get more plugins later.
+fn print_plugins(abi: Option<&str>, built: &[BuiltPlugin], artifacts: &[Artifact]) {
+    let Some(abi) = abi else { return };
+    println!("Native plugins with the plugin ABI '{abi}':");
+    built.iter().zip(artifacts).for_each(|(plugin, artifact)| {
+        println!(
+            "  {} ({} bytes, {})",
+            plugin.target, artifact.size, plugin.path
+        )
+    });
+    let missing: Vec<&str> = known_targets()
+        .filter(|target| !built.iter().any(|plugin| plugin.target == *target))
+        .collect();
+    if !missing.is_empty() {
+        println!("  none for {}", missing.join(", "));
     }
 }
 

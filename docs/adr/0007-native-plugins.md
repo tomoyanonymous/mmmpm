@@ -47,11 +47,22 @@ At first, the identifier consisted of the exact versions of mimium and of the Ru
 - `mmmpm.lock` records the release, not the plugin file, so it stays the same on all systems. If the locked release has no matching plugin, mmmpm stops instead of choosing another version.
 - A plugin runs with all rights of the user. mmmpm asks before it uses a plugin file for the first time, and remembers the answer for the path of the file. The path of a plugin from a registry contains its digest, so mmmpm asks again when an update changes the plugin. Trusting the owner of a name instead would need fewer answers. But `mmmpm.lock` states the owner, and it can come from a stranger together with a project.
 - `mmmpm play` tells `mimium-cli` which plugins to load, with the option `--plugin-dir` ([mimium-rs#226](https://github.com/mimium-org/mimium-rs/pull/226)). mimium loads all plugins in this directory, so mmmpm creates one with links to exactly the plugins that the project uses and the user allowed. It is in the cache of mmmpm, because a directory in the project could contain other files from a stranger.
-- Packages in local directories and git repositories can have plugins as well. mmmpm then uses the files that their `mmmpm.toml` lists.
+- Packages in local directories and git repositories can have plugins as well. mmmpm then uses the library for the system in the directory that their `mmmpm.toml` states.
 
 ### Publishing
 
-`mmmpm publish` takes built plugin files, together with the `target` and `abi` of each. They are listed as `[[plugins]]` in `mmmpm.toml`. Because a release is permanent, mmmpm checks that each file is a shared library for its `target`, and that it exports the function with the ABI identifier. It does not check the identifier itself, which would need running the plugin. It does not matter where they were built: on the author's computers, by cross-compiling, or in any CI service. mmmpm and the registry do not depend on GitHub.
+`mmmpm publish` takes built plugin files. `mmmpm.toml` states the name of the library, its ABI, and a directory with the placeholder `{target}`:
+
+```toml
+[plugin]
+name = "my_synth_plugin"
+abi = "1"
+dir = "target/{target}/release"
+```
+
+The file name follows from the name and the system, so mmmpm looks for the library of every system that it knows, and publishes those that exist. Authors do not have to list the systems. The release still has one artifact for each, as above. A forgotten system cannot be added later, so mmmpm prints the systems without a plugin, and stops at a directory with an unknown target.
+
+Because a release is permanent, mmmpm checks that each file is a shared library for its `target`, and that it exports the function with the ABI identifier. It does not check the identifier itself, which would need running the plugin. It does not matter where they were built: on the author's computers, by cross-compiling, or in any CI service. mmmpm and the registry do not depend on GitHub.
 
 By default, authors sign and publish on their own computer:
 

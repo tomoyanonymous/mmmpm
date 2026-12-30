@@ -6,6 +6,8 @@
 #[cfg(unix)]
 pub mod registry;
 
+use mmmpm_client::plugin::HOST_TARGET;
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -35,17 +37,19 @@ pub fn build_plugin(path: &Path, function: &str) {
     fs::remove_file(source).unwrap();
 }
 
-/// Declare plugins, each with its target, ABI and file, in the manifest of a package.
-pub fn add_plugins(package: &Path, plugins: &[(&str, &str, &str)]) {
+/// Declare the plugin library `synth` in the manifest of a package.
+pub fn declare_plugin(package: &Path, abi: &str) {
     let path = package.join("mmmpm.toml");
     let manifest = fs::read_to_string(&path).unwrap();
-    let tables: String = plugins
-        .iter()
-        .map(|(target, abi, file)| {
-            format!("\n[[plugins]]\ntarget = \"{target}\"\nabi = \"{abi}\"\nfile = \"{file}\"\n")
-        })
-        .collect();
-    fs::write(path, manifest + &tables).unwrap();
+    let table = format!("\n[plugin]\nname = \"synth\"\nabi = \"{abi}\"\n");
+    fs::write(path, manifest + &table).unwrap();
+}
+
+/// Place of the plugin library `synth` for this system in a package.
+pub fn plugin_file(package: &Path) -> PathBuf {
+    let directory = package.join("plugins").join(HOST_TARGET);
+    fs::create_dir_all(&directory).unwrap();
+    directory.join(format!("{DLL_PREFIX}synth{DLL_SUFFIX}"))
 }
 
 /// Write a program that prints its arguments, and `abi` when it is asked for the plugin ABI.

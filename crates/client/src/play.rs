@@ -90,7 +90,7 @@ fn own_plugin(
         project_root,
         &manifest.name,
         &manifest.version,
-        &manifest.plugins,
+        manifest.plugin.as_ref(),
         mimium,
     )?;
     Ok(file.map(|file| UsedPlugin {

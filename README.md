@@ -35,7 +35,7 @@ This generates a `mmmpm.toml` manifest file with:
 - **mimium**: Versions of mimium that the package needs (optional)
 - **assets**: Large files that are published beside the package (optional, see [Publish a package](#publish-a-package))
 - **dependencies**: Package dependencies
-- **plugins**: Native plugins (optional, see [Native plugins](#native-plugins))
+- **plugin**: Native plugin (optional, see [Native plugins](#native-plugins))
 
 Example generated `mmmpm.toml`:
 ```toml
@@ -174,31 +174,28 @@ mimium = ">=4.1"
 Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet.
 
 ### Native plugins
-A package can contain plugins for mimium that are written in Rust. This needs a version of mimium that is newer than 4.1.5, with the options `--print-plugin-abi` and `--plugin-dir`.
+A package can contain a plugin for mimium that is written in Rust. This needs a version of mimium that is newer than 4.1.5, with the options `--print-plugin-abi` and `--plugin-dir`.
 
 A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins.json`. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a package in a local directory, mmmpm does not ask again when you build the plugin again.
 
 mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error.
 
-To provide plugins, build a shared library for each system, on any computer or CI service, and list the files at the end of `mmmpm.toml`:
+To provide a plugin, add it to `mmmpm.toml`:
 
 ```toml
-[[plugins]]
-target = "aarch64-apple-darwin"
+[plugin]
+name = "my_synth_plugin"
 abi = "1"
-file = "plugins/libmy_synth.dylib"
-
-[[plugins]]
-target = "x86_64-unknown-linux-gnu"
-abi = "1"
-file = "plugins/libmy_synth.so"
+dir = "target/{target}/release"
 ```
 
-- `target` is the target triple of Rust, which `rustc -vV` prints as `host`.
+- `name` is the name of the library in Rust. mmmpm derives the file name for each system: `libmy_synth_plugin.so`, `libmy_synth_plugin.dylib`, or `my_synth_plugin.dll`.
 - `abi` is what `mimium-cli --print-plugin-abi` prints for the version of mimium with which you built the plugin. mmmpm cannot check it.
-- `file` is inside of the package. Git can ignore it.
+- `dir` is the directory of the library inside of the package, where `{target}` stands for the target triple of each system, such as `aarch64-apple-darwin`. Without it, mmmpm uses `plugins/{target}`. The example is where `cargo build --release --target <triple>` puts the library. Git can ignore the directory.
 
-`mmmpm publish` sends these files beside the archive. A published version cannot get more plugins later. `mmmpm play` also loads the plugin of the current project itself.
+Build the library for each system, on any computer or CI service, and put the files into these directories. mmmpm publishes every one that it finds. `mmmpm publish --dry-run` lists them, and the systems that are missing.
+
+`mmmpm publish` sends the libraries beside the archive. A published version cannot get more plugins later. `mmmpm play` also loads the plugin of the current project itself.
 
 ## Contributing
 
