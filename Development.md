@@ -161,7 +161,7 @@ cargo test -- --nocapture
 # Run the server tests, which need PostgreSQL (MMMPM_TEST_DATABASE_URL selects another database)
 cargo test -p mmmpm-server -- --ignored
 
-# Run the tests that need mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
+# Run the client tests that need PostgreSQL, or mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
 cargo test -p mmmpm-client -- --ignored
 ```
 

@@ -142,6 +142,12 @@ pub struct PackageManifest {
     /// File that dependents load, relative to the manifest (see [`PackageManifest::entry_path`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<PathBuf>,
+    /// Versions of mimium with which the package works
+    #[serde(rename = "mimium", skip_serializing_if = "Option::is_none")]
+    pub mimium_req: Option<VersionReq>,
+    /// Large files and directories, such as recordings, that are published beside the archive
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub assets: Vec<String>,
     /// Dependencies by package name
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub dependencies: BTreeMap<String, Dependency>,
@@ -159,6 +165,8 @@ impl Default for PackageManifest {
             url: None,
             package_type: PackageType::default(),
             entry: None,
+            mimium_req: None,
+            assets: Vec::new(),
             dependencies: BTreeMap::new(),
         }
     }

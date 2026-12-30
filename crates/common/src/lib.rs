@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod dsse;
 pub mod name;
 pub mod name_record;
+pub mod path;
 pub mod release;
 pub mod types;
 

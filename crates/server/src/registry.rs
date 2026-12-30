@@ -3,9 +3,9 @@
 use crate::entity::{name_record, release, work, Signatures};
 use crate::error::RegistryError;
 use crate::storage::{path, Storage, StoredFile};
-use crate::upload::{Limits, ReceivedFiles};
+use crate::upload::ReceivedFiles;
 use chrono::{DateTime, Utc};
-use mmmpm_common::api::{ReleaseSummary, Work};
+use mmmpm_common::api::{Limits, ReleaseSummary, Work};
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::{NameHistory, NameRecord};
@@ -168,7 +168,8 @@ impl Registry {
         files: ReceivedFiles,
     ) -> Result<Stored, RegistryError> {
         // Files are stored first, so that a visible release always has its files.
-        for (digest, file) in files.0 {
+        for (digest, path) in files.0 {
+            let file = std::fs::File::open(&path).map_err(RegistryError::TemporaryFile)?;
             self.storage.add(&digest, file).await?;
         }
 

@@ -61,7 +61,7 @@ jobs:
           echo "$MIMIUM_SHA256  $MIMIUM_PACKAGE.zip" | sha256sum --check
           unzip -q "$MIMIUM_PACKAGE.zip"
           echo "MMMPM_MIMIUM_CLI=$RUNNER_TEMP/$MIMIUM_PACKAGE/mimium-cli" >> "$GITHUB_ENV"
-      - name: Run tests that need mimium
+      - name: Run client tests that need mimium or PostgreSQL
         run: cargo test -p mmmpm-client --locked -- --ignored
 
   # The server and its database driver are only built on Linux.

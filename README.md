@@ -37,6 +37,8 @@ This generates a `mmmpm.toml` manifest file with:
 - **license**: License identifier (defaults to MIT)
 - **type**: Package type - `library` (reusable) or `work` (standalone composition)
 - **entry**: File that dependents load (optional; defaults to `<module name>.mmm` for a library and `main.mmm` for a work)
+- **mimium**: Versions of mimium that the package needs (optional)
+- **assets**: Large files that are published beside the package (optional, see [Publish a package](#publish-a-package))
 - **dependencies**: Package dependencies
 
 Example generated `mmmpm.toml`:
@@ -128,17 +130,41 @@ pub fn voice(freq){
 
 See [test-packages/local-deps](test-packages/local-deps) for a complete example.
 
-### Create a key for publishing
-Publishing to a registry is not implemented yet, but you can already create the key that will sign your packages:
+### Publish a package
+There is no public registry yet. To try this, [run a registry](./Development.md#2-running-the-server) and select it with `MMMPM_REGISTRY`.
+
+First create the key that signs your packages:
 
 ```bash
-mmmpm key new     # create a key, protected by a passphrase
-mmmpm key show    # print the public key
+mmmpm key new         # create a key, protected by a passphrase
+mmmpm key show        # print the public key
+mmmpm key remember    # keep the passphrase in the keychain of your system
+mmmpm key forget      # remove it from the keychain
 ```
 
 The key is stored in `~/.mmmpm/keys/author`. Keep a copy of this file and its passphrase in a safe place: without them, you cannot publish new versions of your packages. The file has the format of OpenSSH, so `ssh-keygen -p -f ~/.mmmpm/keys/author` changes the passphrase.
 
 `MMMPM_KEY_FILE` selects another file. `MMMPM_KEY_PASSPHRASE` provides the passphrase where there is no terminal, such as in CI.
+
+Then publish the package in the current directory:
+
+```bash
+mmmpm publish --dry-run    # only list the files
+mmmpm publish              # sign and publish
+```
+
+- The first version registers the name of the package for your key. This and every published version are permanent.
+- Hidden files and files that git ignores are not published.
+- A published package can only depend on packages in the same registry.
+
+Large files such as recordings are sent beside the archive of the package, which has a lower size limit. List them, or their directories, in `mmmpm.toml`. `mimium` states the versions of mimium that the package needs:
+
+```toml
+assets = ["samples", "cover.png"]
+mimium = ">=4.1"
+```
+
+Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet, and packages with native plugins cannot be published yet.
 
 ## Contributing
 

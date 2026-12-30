@@ -5,8 +5,11 @@ use mmmpm_client::add::{handle_add, handle_add_git, handle_add_path, AddError};
 use mmmpm_client::error::error_chain;
 use mmmpm_client::init::{handle_init, InitError};
 use mmmpm_client::install::{handle_install, InstallError};
-use mmmpm_client::key::{handle_key_new, handle_key_show, KeyError};
+use mmmpm_client::key::{
+    handle_key_forget, handle_key_new, handle_key_remember, handle_key_show, KeyError,
+};
 use mmmpm_client::play::{handle_play, PlayError};
+use mmmpm_client::publish::{handle_publish, PublishError};
 use mmmpm_common::{GitDependency, GitReferenceError};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -26,6 +29,8 @@ enum CommandError {
     Play(#[from] PlayError),
     #[error(transparent)]
     Key(#[from] KeyError),
+    #[error(transparent)]
+    Publish(#[from] PublishError),
     #[error(transparent)]
     GitReference(#[from] GitReferenceError),
     #[error("Installing '{0}' from a registry is not implemented yet")]
@@ -86,6 +91,15 @@ enum Commands {
         #[arg(last = true)]
         mimium_args: Vec<OsString>,
     },
+    /// Sign the current package and publish it in a registry
+    Publish {
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+        /// Only check the package and list its files
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Manage the key that signs your packages
     Key {
         #[command(subcommand)]
@@ -113,6 +127,10 @@ enum KeyCommands {
     },
     /// Print the public key
     Show,
+    /// Keep the passphrase in the keychain of the operating system
+    Remember,
+    /// Remove the passphrase from the keychain of the operating system
+    Forget,
 }
 
 #[derive(Subcommand)]
@@ -188,9 +206,14 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             let code = status.code().and_then(|code| u8::try_from(code).ok());
             return Ok(code.map_or(ExitCode::FAILURE, ExitCode::from));
         }
+        Commands::Publish { registry, dry_run } => {
+            handle_publish(registry.as_deref(), dry_run).await?
+        }
         Commands::Key { command } => match command {
             KeyCommands::New { no_passphrase } => handle_key_new(no_passphrase)?,
             KeyCommands::Show => handle_key_show()?,
+            KeyCommands::Remember => handle_key_remember()?,
+            KeyCommands::Forget => handle_key_forget()?,
         },
         Commands::Verify { digest } => {
             println!("Verifying digest: {}", digest);

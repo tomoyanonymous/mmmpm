@@ -2,13 +2,13 @@
 
 use crate::error::{with_sources, RegistryError};
 use crate::registry::{Download, Registry, ReleaseCheck, Stored};
-use crate::upload::{discard, receive_envelope, receive_files, MAX_ENVELOPE_SIZE};
+use crate::upload::{discard, receive_envelope, receive_files};
 use actix_multipart::Multipart;
 use actix_web::body::SizedStream;
 use actix_web::http::header::{self, CacheControl, CacheDirective};
 use actix_web::http::StatusCode;
 use actix_web::{get, post, web, HttpResponse, ResponseError};
-use mmmpm_common::api::{ApiError, Published};
+use mmmpm_common::api::{ApiError, Published, MAX_ENVELOPE_SIZE};
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::dsse::Envelope;
 
@@ -26,6 +26,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(health)
         .service(
             web::scope("/v1")
+                .service(limits)
                 .service(publish_name_record)
                 .service(publish_release)
                 .service(name_records)
@@ -39,6 +40,11 @@ pub fn configure(config: &mut web::ServiceConfig) {
 async fn health(registry: web::Data<Registry>) -> Result<HttpResponse, RegistryError> {
     registry.ping().await?;
     Ok(HttpResponse::Ok().json(serde_json::json!({ "status": "ok" })))
+}
+
+#[get("/limits")]
+async fn limits(registry: web::Data<Registry>) -> HttpResponse {
+    HttpResponse::Ok().json(registry.limits())
 }
 
 #[post("/publish/name-record")]
@@ -161,7 +167,7 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         VersionExists { .. } => (StatusCode::CONFLICT, "version_exists"),
         UnknownName(_) => (StatusCode::NOT_FOUND, "unknown_name"),
         UnknownFile(_) => (StatusCode::NOT_FOUND, "unknown_file"),
-        PackageTooLarge(_) | ReleaseTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
         MissingArtifact(_) | UnexpectedPart(_) | ArtifactMismatch(_) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid_artifacts")
         }

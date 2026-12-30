@@ -1,6 +1,7 @@
 //! Reasons why the registry refuses a request
 
 use crate::storage::StorageError;
+use mmmpm_common::api::LimitError;
 use mmmpm_common::crypto::{Digest, ParseCryptoError};
 use mmmpm_common::dsse::EnvelopeError;
 use mmmpm_common::name_record::{InvalidRecord, NameRecordError};
@@ -46,10 +47,8 @@ pub enum RegistryError {
     UnknownRelease(Digest),
     #[error("There is no file {0}")]
     UnknownFile(Digest),
-    #[error("The package archive can have at most {0} bytes")]
-    PackageTooLarge(u64),
-    #[error("The files of a release can have at most {0} bytes together")]
-    ReleaseTooLarge(u64),
+    #[error(transparent)]
+    TooLarge(#[from] LimitError),
     #[error("The file {0} of the release is missing")]
     MissingArtifact(Digest),
     #[error("The part '{0}' is not a file of the release, or is repeated")]

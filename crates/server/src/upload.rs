@@ -5,58 +5,22 @@
 use crate::error::RegistryError;
 use actix_multipart::{Field, Multipart};
 use futures_util::TryStreamExt;
+use mmmpm_common::api::MAX_ENVELOPE_SIZE;
 use mmmpm_common::crypto::{Digest, DigestBuilder};
 use mmmpm_common::dsse::Envelope;
-use mmmpm_common::release::{Artifact, ArtifactKind};
+use mmmpm_common::release::Artifact;
 use std::collections::BTreeMap;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
+use tempfile::{NamedTempFile, TempPath};
 
 /// Name of the first part of the request
 const ENVELOPE_PART: &str = "envelope";
 
-/// Size limit of the envelope in bytes, also for requests that consist only of an envelope
-pub const MAX_ENVELOPE_SIZE: usize = 256 * 1024;
-
-/// Size limits of the files of a release in bytes
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    /// Limit of the package archive
-    pub package: u64,
-    /// Limit of all files together
-    pub release: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            package: 10 * 1024 * 1024,
-            release: 1024 * 1024 * 1024,
-        }
-    }
-}
-
-impl Limits {
-    /// Compare the signed sizes with the limits.
-    pub fn check(&self, artifacts: &[Artifact]) -> Result<(), RegistryError> {
-        let total = artifacts.iter().fold(0, |total: u64, artifact| {
-            total.saturating_add(artifact.size)
-        });
-        let package_too_large = artifacts
-            .iter()
-            .any(|artifact| artifact.kind == ArtifactKind::Package && artifact.size > self.package);
-        if package_too_large {
-            Err(RegistryError::PackageTooLarge(self.package))
-        } else if total > self.release {
-            Err(RegistryError::ReleaseTooLarge(self.release))
-        } else {
-            Ok(())
-        }
-    }
-}
-
 /// All files of a release in temporary files, with verified digests and sizes
+///
+/// The files are closed, because a release can have more files than a process can open.
 #[derive(Debug)]
-pub struct ReceivedFiles(pub(crate) BTreeMap<Digest, std::fs::File>);
+pub struct ReceivedFiles(pub(crate) BTreeMap<Digest, TempPath>);
 
 /// Read the envelope, which has to be the first part.
 pub async fn receive_envelope(parts: &mut Multipart) -> Result<Envelope, RegistryError> {
@@ -116,13 +80,13 @@ pub async fn receive_files(
         })
 }
 
-/// Write a part to a temporary file, which disappears when it is closed.
+/// Write a part to a temporary file, which is deleted when its path is dropped.
 async fn receive_file(
     mut field: Field,
     digest: Digest,
     size: u64,
-) -> Result<std::fs::File, RegistryError> {
-    let mut file = tempfile::tempfile().map_err(RegistryError::TemporaryFile)?;
+) -> Result<TempPath, RegistryError> {
+    let mut file = NamedTempFile::new().map_err(RegistryError::TemporaryFile)?;
     let mut builder = DigestBuilder::default();
     let mut remaining = size;
     while let Some(chunk) = field.try_next().await.map_err(unreadable)? {
@@ -136,9 +100,7 @@ async fn receive_file(
     if remaining != 0 || builder.finish() != digest {
         return Err(RegistryError::ArtifactMismatch(digest));
     }
-    file.seek(SeekFrom::Start(0))
-        .map_err(RegistryError::TemporaryFile)?;
-    Ok(file)
+    Ok(file.into_temp_path())
 }
 
 /// Read the rest of a request that is already answered, up to `limit` bytes.
