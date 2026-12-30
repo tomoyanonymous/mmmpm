@@ -15,7 +15,7 @@ use mmmpm_common::release::{
     Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseMetadata, ReleaseVersion,
     VerifiedRelease,
 };
-use mmmpm_server::{configure, Registry};
+use mmmpm_server::{configure, Limits, Registry, Storage};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbConn};
 use serde::de::DeserializeOwned;
 
@@ -23,12 +23,19 @@ const REGISTRY: &str = "https://registry.example.com";
 const TIME: &str = "2026-12-28T00:00:00Z";
 const RECORD: &str = "/v1/publish/name-record";
 const RELEASE: &str = "/v1/publish/release";
+/// Content of the package archive in all releases
+const ARCHIVE: &[u8] = b"archive";
+const LIMITS: Limits = Limits {
+    package: 1_000,
+    release: 3_000_000,
+};
 
 /// Registry in a new schema, which is removed by [`TestRegistry::remove`]
 struct TestRegistry {
     db: DbConn,
     schema: String,
     registry: web::Data<Registry>,
+    directory: tempfile::TempDir,
 }
 
 impl TestRegistry {
@@ -46,10 +53,14 @@ impl TestRegistry {
             .await
             .unwrap();
         Migrator::up(&db, None).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage::open(directory.path().to_str().unwrap(), []).unwrap();
+        let registry = Registry::new(db.clone(), REGISTRY, storage).with_limits(LIMITS);
         Self {
-            registry: web::Data::new(Registry::new(db.clone(), REGISTRY)),
+            registry: web::Data::new(registry),
             db,
             schema,
+            directory,
         }
     }
 
@@ -65,8 +76,31 @@ impl TestRegistry {
     }
 
     async fn post(&self, path: &str, envelope: &Envelope) -> (StatusCode, web::Bytes) {
-        let request = test::TestRequest::post().uri(path).set_json(envelope);
-        self.request(request).await
+        if path == RELEASE {
+            let archive = Digest::of(ARCHIVE).to_string();
+            self.upload(envelope, &[(&archive, ARCHIVE)]).await
+        } else {
+            let request = test::TestRequest::post().uri(path).set_json(envelope);
+            self.request(request).await
+        }
+    }
+
+    async fn upload(
+        &self,
+        envelope: &Envelope,
+        files: &[(&str, &[u8])],
+    ) -> (StatusCode, web::Bytes) {
+        let envelope = serde_json::to_vec(envelope).unwrap();
+        let parts: Vec<(&str, &[u8])> = [("envelope", envelope.as_slice())]
+            .into_iter()
+            .chain(files.iter().copied())
+            .collect();
+        self.request(multipart(&parts)).await
+    }
+
+    /// Number of files in the storage
+    fn stored_files(&self) -> usize {
+        std::fs::read_dir(self.directory.path().join("sha256")).map_or(0, Iterator::count)
     }
 
     async fn publish(&self, path: &str, envelope: &Envelope) -> Digest {
@@ -91,6 +125,22 @@ impl TestRegistry {
             .await
             .unwrap();
     }
+}
+
+fn multipart(parts: &[(&str, &[u8])]) -> test::TestRequest {
+    let body = parts
+        .iter()
+        .flat_map(|(name, content)| {
+            let head =
+                format!("--limit\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n");
+            [head.as_bytes(), content, b"\r\n"].concat()
+        })
+        .chain(*b"--limit--\r\n")
+        .collect::<Vec<u8>>();
+    test::TestRequest::post()
+        .uri(RELEASE)
+        .insert_header((header::CONTENT_TYPE, "multipart/form-data; boundary=limit"))
+        .set_payload(body)
 }
 
 fn error((status, body): (StatusCode, web::Bytes)) -> (u16, String) {
@@ -133,8 +183,8 @@ fn release(name: &str, name_record: Digest, version: &str) -> Release {
         dependencies: vec![],
         artifacts: vec![Artifact {
             kind: ArtifactKind::Package,
-            digest: Digest::of(b"archive"),
-            size: 7,
+            digest: Digest::of(ARCHIVE),
+            size: ARCHIVE.len() as u64,
             media_type: "application/gzip".to_string(),
         }],
         metadata: ReleaseMetadata {
@@ -404,6 +454,126 @@ async fn refused_claim_leaves_the_name_free() {
     server
         .publish(RECORD, &sign(&record("my-synth", 3, None), &[3]))
         .await;
+    let unregistered = sign(&release("other", Digest::of(b""), "1.0.0"), &[1]);
+    assert_eq!(
+        server.refuse(RELEASE, &unregistered).await,
+        refusal(404, "unknown_name")
+    );
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn files_can_be_downloaded() {
+    let server = TestRegistry::new("download").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let recording: Vec<u8> = (0..2_000_000_u32).map(|i| (i % 251) as u8).collect();
+    let asset = Digest::of(&recording);
+    let with_asset = Release {
+        artifacts: release("my-synth", owner, "1.0.0")
+            .artifacts
+            .into_iter()
+            .chain([Artifact {
+                kind: ArtifactKind::Asset,
+                digest: asset,
+                size: recording.len() as u64,
+                media_type: "audio/wav".to_string(),
+            }])
+            .collect(),
+        ..release("my-synth", owner, "1.0.0")
+    };
+    let envelope = sign(&with_asset, &[1]);
+    let archive = Digest::of(ARCHIVE);
+    // The order of the files does not matter.
+    let files: [(&str, &[u8]); 2] = [
+        (&asset.to_string(), &recording),
+        (&archive.to_string(), ARCHIVE),
+    ];
+    let (status, body) = server.upload(&envelope, &files).await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    // The next version shares a file with the first one.
+    server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.1"), &[1]))
+        .await;
+    assert_eq!(server.stored_files(), 2);
+
+    for (digest, content) in [(archive, ARCHIVE), (asset, &recording[..])] {
+        let request = test::TestRequest::with_uri(&format!("/v1/blobs/{digest}"));
+        let (status, body) = server.request(request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body == content);
+    }
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn release_needs_exactly_its_files() {
+    let server = TestRegistry::new("files").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let envelope = sign(&release("my-synth", owner, "1.0.0"), &[1]);
+    let archive = Digest::of(ARCHIVE).to_string();
+    let other = Digest::of(b"other").to_string();
+    let refused: [&[(&str, &[u8])]; 6] = [
+        &[],
+        &[(&archive, b"changed")],
+        &[(&archive, b"arch")],
+        &[(&archive, b"archive and more")],
+        &[(&archive, ARCHIVE), (&other, b"other")],
+        &[(&archive, ARCHIVE), (&archive, ARCHIVE)],
+    ];
+    for files in refused {
+        assert_eq!(
+            error(server.upload(&envelope, files).await),
+            refusal(422, "invalid_artifacts")
+        );
+    }
+    // Someone who does not own the name cannot store files.
+    let foreign = sign(&release("my-synth", owner, "1.0.0"), &[2]);
+    assert_eq!(
+        server.refuse(RELEASE, &foreign).await,
+        refusal(422, "invalid_release")
+    );
+    assert_eq!(server.stored_files(), 0);
+    let work: Work = server.get("/v1/works/my-synth").await;
+    assert!(work.releases.is_empty());
+    server.publish(RELEASE, &envelope).await;
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn signed_sizes_are_limited() {
+    let server = TestRegistry::new("sizes").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let valid = release("my-synth", owner, "1.0.0");
+    let archive = valid.artifacts[0].clone();
+    let large_archive = Artifact {
+        size: LIMITS.package + 1,
+        ..archive.clone()
+    };
+    let large_asset = Artifact {
+        kind: ArtifactKind::Asset,
+        digest: Digest::of(b"asset"),
+        size: u64::MAX,
+        ..archive.clone()
+    };
+    for artifacts in [vec![large_archive], vec![archive, large_asset]] {
+        let release = Release {
+            artifacts,
+            ..valid.clone()
+        };
+        assert_eq!(
+            server.refuse(RELEASE, &sign(&release, &[1])).await,
+            refusal(413, "too_large")
+        );
+    }
     server.remove().await;
 }
 
@@ -441,10 +611,20 @@ async fn malformed_requests_get_a_json_error() {
             refusal(404, "unknown_release"),
         ),
         (
-            test::TestRequest::with_uri(RELEASE)
-                .method(Method::POST)
-                .set_json(sign(&release("my-synth", Digest::of(b""), "1.0.0"), &[1])),
-            refusal(404, "unknown_name"),
+            multipart(&[("envelope", b"{")]),
+            refusal(400, "invalid_request"),
+        ),
+        (
+            multipart(&[("envelope", &vec![b' '; 300_000])]),
+            refusal(400, "invalid_request"),
+        ),
+        (
+            multipart(&[("archive", ARCHIVE)]),
+            refusal(400, "invalid_request"),
+        ),
+        (
+            test::TestRequest::with_uri(&format!("/v1/blobs/{}", Digest::of(b""))),
+            refusal(404, "unknown_file"),
         ),
     ];
     for (request, expected) in requests {

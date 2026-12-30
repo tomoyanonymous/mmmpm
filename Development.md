@@ -99,6 +99,10 @@ The server reads these environment variables:
 | `MMMPM_REGISTRY_URL` | `http://127.0.0.1:8080` | Identity of the registry. Every name record contains it, so it cannot change after the first name is registered |
 | `MMMPM_LISTEN` | `127.0.0.1:8080` | Address on which the server listens |
 | `DATABASE_URL` | database of `docker/compose.yml` | PostgreSQL database |
+| `MMMPM_STORAGE` | `mmmpm-files` | Directory for the files of releases, or a URL such as `s3://bucket/path`. An S3-compatible service is configured with variables such as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and `AWS_ENDPOINT` |
+| `MMMPM_DOWNLOAD_URL` | none | Public address of the storage, to which downloads are redirected |
+| `MMMPM_MAX_PACKAGE_SIZE` | 10 MiB | Limit of a package archive in bytes |
+| `MMMPM_MAX_RELEASE_SIZE` | 1 GiB | Limit of all files of a release in bytes |
 
 ### 3. Running the Client
 

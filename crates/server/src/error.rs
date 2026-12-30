@@ -1,5 +1,6 @@
 //! Reasons why the registry refuses a request
 
+use crate::storage::StorageError;
 use mmmpm_common::crypto::{Digest, ParseCryptoError};
 use mmmpm_common::dsse::EnvelopeError;
 use mmmpm_common::name_record::{InvalidRecord, NameRecordError};
@@ -43,6 +44,22 @@ pub enum RegistryError {
     UnknownName(String),
     #[error("There is no release {0}")]
     UnknownRelease(Digest),
+    #[error("There is no file {0}")]
+    UnknownFile(Digest),
+    #[error("The package archive can have at most {0} bytes")]
+    PackageTooLarge(u64),
+    #[error("The files of a release can have at most {0} bytes together")]
+    ReleaseTooLarge(u64),
+    #[error("The file {0} of the release is missing")]
+    MissingArtifact(Digest),
+    #[error("The part '{0}' is not a file of the release, or is repeated")]
+    UnexpectedPart(String),
+    #[error("The content of the file {0} does not have the signed digest and size")]
+    ArtifactMismatch(Digest),
+    #[error("Failed to write a temporary file")]
+    TemporaryFile(#[source] std::io::Error),
+    #[error("The storage failed")]
+    Storage(#[from] StorageError),
     #[error("The database failed")]
     Database(#[from] DbErr),
     #[error("The database contains no name record of '{0}'")]

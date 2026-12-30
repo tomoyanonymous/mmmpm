@@ -20,5 +20,8 @@ target
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+# Files of the registry server
+/mmmpm-files
+
 # Links created by mmmpm
 mmmpm_packages

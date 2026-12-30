@@ -1,16 +1,16 @@
 //! HTTP interface, described in `docs/spec`
 
 use crate::error::{with_sources, RegistryError};
-use crate::registry::{Registry, Stored};
-use actix_web::http::header::{CacheControl, CacheDirective};
+use crate::registry::{Download, Registry, ReleaseCheck, Stored};
+use crate::upload::{discard, receive_envelope, receive_files, MAX_ENVELOPE_SIZE};
+use actix_multipart::Multipart;
+use actix_web::body::SizedStream;
+use actix_web::http::header::{self, CacheControl, CacheDirective};
 use actix_web::http::StatusCode;
 use actix_web::{get, post, web, HttpResponse, ResponseError};
 use mmmpm_common::api::{ApiError, Published};
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::dsse::Envelope;
-
-/// Size limit of a request in bytes. Archives are not part of an envelope.
-const MAX_REQUEST_SIZE: usize = 256 * 1024;
 
 /// Seconds for which an answer that never changes can be cached
 const IMMUTABLE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
@@ -20,7 +20,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
     config
         .app_data(
             web::JsonConfig::default()
-                .limit(MAX_REQUEST_SIZE)
+                .limit(MAX_ENVELOPE_SIZE)
                 .error_handler(|error, _| RegistryError::Request(error.to_string()).into()),
         )
         .service(health)
@@ -30,7 +30,8 @@ pub fn configure(config: &mut web::ServiceConfig) {
                 .service(publish_release)
                 .service(name_records)
                 .service(work)
-                .service(release),
+                .service(release)
+                .service(blob),
         );
 }
 
@@ -51,9 +52,28 @@ async fn publish_name_record(
 #[post("/publish/release")]
 async fn publish_release(
     registry: web::Data<Registry>,
-    envelope: web::Json<Envelope>,
+    mut parts: Multipart,
 ) -> Result<HttpResponse, RegistryError> {
-    registry.publish_release(&envelope).await.map(published)
+    let stored = receive_release(&registry, &mut parts).await;
+    if !matches!(stored, Ok(Stored::New(_))) {
+        discard(&mut parts, registry.limits().release).await;
+    }
+    stored.map(published)
+}
+
+/// Read a release and its files. The files are only read if the release is valid.
+async fn receive_release(
+    registry: &Registry,
+    parts: &mut Multipart,
+) -> Result<Stored, RegistryError> {
+    let envelope = receive_envelope(parts).await?;
+    match registry.check_release(&envelope).await? {
+        ReleaseCheck::Before(digest) => Ok(Stored::Before(digest)),
+        ReleaseCheck::New(verified) => {
+            let files = receive_files(parts, &verified.release().artifacts).await?;
+            registry.publish_release(&envelope, files).await
+        }
+    }
 }
 
 #[get("/works/{name}")]
@@ -77,17 +97,40 @@ async fn release(
     registry: web::Data<Registry>,
     digest: web::Path<String>,
 ) -> Result<HttpResponse, RegistryError> {
-    let digest: Digest = digest
-        .parse()
-        .map_err(|error| RegistryError::Request(with_sources(&error)))?;
-    let envelope = registry.release(&digest).await?;
-    Ok(HttpResponse::Ok()
-        .insert_header(CacheControl(vec![
-            CacheDirective::Public,
-            CacheDirective::MaxAge(IMMUTABLE_MAX_AGE),
-            CacheDirective::Extension("immutable".to_string(), None),
-        ]))
-        .json(envelope))
+    let envelope = registry.release(&parse_digest(&digest)?).await?;
+    Ok(HttpResponse::Ok().insert_header(immutable()).json(envelope))
+}
+
+#[get("/blobs/{digest}")]
+async fn blob(
+    registry: web::Data<Registry>,
+    digest: web::Path<String>,
+) -> Result<HttpResponse, RegistryError> {
+    match registry.download(&parse_digest(&digest)?).await? {
+        Download::Redirect(url) => Ok(HttpResponse::TemporaryRedirect()
+            .insert_header((header::LOCATION, url))
+            .finish()),
+        // Authors choose the content, so a browser must not interpret it.
+        Download::File(file) => Ok(HttpResponse::Ok()
+            .insert_header(immutable())
+            .insert_header(header::ContentType::octet_stream())
+            .insert_header((header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+            .body(SizedStream::new(file.size, file.content))),
+    }
+}
+
+fn parse_digest(text: &str) -> Result<Digest, RegistryError> {
+    text.parse()
+        .map_err(|error| RegistryError::Request(with_sources(&error)))
+}
+
+/// Header for content that is addressed by its digest
+fn immutable() -> CacheControl {
+    CacheControl(vec![
+        CacheDirective::Public,
+        CacheDirective::MaxAge(IMMUTABLE_MAX_AGE),
+        CacheDirective::Extension("immutable".to_string(), None),
+    ])
 }
 
 fn published(stored: Stored) -> HttpResponse {
@@ -117,10 +160,14 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         }
         VersionExists { .. } => (StatusCode::CONFLICT, "version_exists"),
         UnknownName(_) => (StatusCode::NOT_FOUND, "unknown_name"),
-        UnknownRelease(_) => (StatusCode::NOT_FOUND, "unknown_release"),
-        Database(_) | StoredDigest(_) | StoredVersion(_) | StoredRecord(_) | NoStoredRecord(_) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+        UnknownFile(_) => (StatusCode::NOT_FOUND, "unknown_file"),
+        PackageTooLarge(_) | ReleaseTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        MissingArtifact(_) | UnexpectedPart(_) | ArtifactMismatch(_) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_artifacts")
         }
+        UnknownRelease(_) => (StatusCode::NOT_FOUND, "unknown_release"),
+        Database(_) | Storage(_) | TemporaryFile(_) | StoredDigest(_) | StoredVersion(_)
+        | StoredRecord(_) | NoStoredRecord(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
     }
 }
 

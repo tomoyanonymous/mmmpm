@@ -157,7 +157,6 @@ The client comes first: local dependencies, `mmmpm play` and git dependencies (d
 
 ## ADRs to write (docs/adr)
 - ADR-0002: Label state chain model and verification strictness
-- ADR-0003: Blob storage addressing and upload strategy
 - ADR-0004: Multi-registry resolution policy in client
 
 ## Open Questions

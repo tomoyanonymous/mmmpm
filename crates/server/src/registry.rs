@@ -2,10 +2,12 @@
 
 use crate::entity::{name_record, release, work, Signatures};
 use crate::error::RegistryError;
+use crate::storage::{path, Storage, StoredFile};
+use crate::upload::{Limits, ReceivedFiles};
 use chrono::{DateTime, Utc};
 use mmmpm_common::api::{ReleaseSummary, Work};
 use mmmpm_common::crypto::Digest;
-use mmmpm_common::dsse::{Envelope, OpenedEnvelope};
+use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::{NameHistory, NameRecord};
 use mmmpm_common::release::{Release, VerifiedRelease};
 use mmmpm_common::{module_name, validate_package_name};
@@ -27,20 +29,59 @@ pub enum Stored {
     Before(Digest),
 }
 
-/// Registry with its database
+/// Result of checking a release before its files are received
+#[derive(Debug)]
+pub enum ReleaseCheck {
+    /// The files can be sent.
+    New(Box<VerifiedRelease>),
+    /// The same payload was published before.
+    Before(Digest),
+}
+
+/// Way to download a file
+pub enum Download {
+    /// The client has to load it from this URL.
+    Redirect(String),
+    File(StoredFile),
+}
+
+/// Registry with its database and its files
 #[derive(Debug, Clone)]
 pub struct Registry {
     db: DbConn,
     url: String,
+    storage: Storage,
+    limits: Limits,
+    download_url: Option<String>,
 }
 
 impl Registry {
     /// Registry whose name records have to contain `url`.
-    pub fn new(db: DbConn, url: impl Into<String>) -> Self {
+    pub fn new(db: DbConn, url: impl Into<String>, storage: Storage) -> Self {
         Self {
             db,
             url: url.into(),
+            storage,
+            limits: Limits::default(),
+            download_url: None,
         }
+    }
+
+    /// Change the size limits.
+    pub fn with_limits(self, limits: Limits) -> Self {
+        Self { limits, ..self }
+    }
+
+    /// Let clients download files from `url`, a public address of the storage.
+    pub fn with_download_url(self, url: impl Into<String>) -> Self {
+        Self {
+            download_url: Some(url.into().trim_end_matches('/').to_string()),
+            ..self
+        }
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Check that the database answers.
@@ -114,63 +155,44 @@ impl Registry {
         Ok(Stored::New(digest))
     }
 
-    /// Add a release of a registered name.
-    pub async fn publish_release(&self, envelope: &Envelope) -> Result<Stored, RegistryError> {
-        let opened: OpenedEnvelope<Release> = envelope.open()?;
-        let digest = opened.digest();
-        check_key_hints(envelope)?;
-        let claimed = opened.parse_unverified()?;
-        validate_package_name(&claimed.name)?;
+    /// Check everything about a release except its files.
+    pub async fn check_release(&self, envelope: &Envelope) -> Result<ReleaseCheck, RegistryError> {
+        let work = find_work(&self.db, &release_name(envelope)?).await?;
+        self.check_release_of(&self.db, &work, envelope).await
+    }
 
+    /// Add a release of a registered name with its files.
+    pub async fn publish_release(
+        &self,
+        envelope: &Envelope,
+        files: ReceivedFiles,
+    ) -> Result<Stored, RegistryError> {
+        // Files are stored first, so that a visible release always has its files.
+        for (digest, file) in files.0 {
+            self.storage.add(&digest, file).await?;
+        }
+
+        let name = release_name(envelope)?;
         let transaction = self.db.begin().await?;
-        // The lock keeps the owner and the versions of the name unchanged until the commit.
+        // The lock keeps the owner and the versions of the name unchanged until the commit. They
+        // may have changed while the files were sent, so the release is checked again.
         let work = work::Entity::find()
-            .filter(work::Column::Name.eq(&claimed.name))
+            .filter(work::Column::Name.eq(&name))
             .lock_exclusive()
             .one(&transaction)
             .await?
-            .ok_or_else(|| RegistryError::UnknownName(claimed.name.clone()))?;
-        if release::Entity::find_by_id(digest.to_string())
-            .one(&transaction)
-            .await?
-            .is_some()
-        {
-            return Ok(Stored::Before(digest));
-        }
-        let history = latest_record(&transaction, work.id)
-            .await?
-            .ok_or_else(|| RegistryError::NoStoredRecord(work.name.clone()))
-            .and_then(|last| trusted_history(&work.name, last))?;
-        if claimed.name_record != history.owner() {
-            return Err(RegistryError::OwnerNotLatest {
-                name: work.name,
-                latest: history.owner(),
-            });
-        }
-        let verified = VerifiedRelease::verify(envelope, &history)?;
-        let release = verified.release();
-        check_time(&release.created_at)?;
-        check_dependencies(&transaction, release).await?;
-
-        let version_key = version_key(&release.version);
-        let same_version = release::Entity::find()
-            .filter(release::Column::WorkId.eq(work.id))
-            .filter(release::Column::VersionKey.eq(&version_key))
-            .one(&transaction)
-            .await?;
-        if let Some(existing) = same_version {
-            return Err(RegistryError::VersionExists {
-                name: work.name,
-                existing: parse_version(&existing.version)?,
-            });
-        }
-
+            .ok_or(RegistryError::UnknownName(name))?;
+        let verified = match self.check_release_of(&transaction, &work, envelope).await? {
+            ReleaseCheck::Before(digest) => return Ok(Stored::Before(digest)),
+            ReleaseCheck::New(verified) => verified,
+        };
+        let version = &verified.release().version;
         release::ActiveModel {
-            digest: Set(digest.to_string()),
+            digest: Set(verified.digest().to_string()),
             work_id: Set(work.id),
-            version: Set(release.version.to_string()),
-            version_key: Set(version_key),
-            payload: Set(opened.payload().to_vec()),
+            version: Set(version.to_string()),
+            version_key: Set(version_key(version)),
+            payload: Set(envelope.open::<Release>()?.payload().to_vec()),
             signatures: Set(Signatures(envelope.signatures.clone())),
             yanked: Set(false),
             created_at: Set(Utc::now().into()),
@@ -178,7 +200,65 @@ impl Registry {
         .insert(&transaction)
         .await?;
         transaction.commit().await?;
-        Ok(Stored::New(digest))
+        Ok(Stored::New(verified.digest()))
+    }
+
+    async fn check_release_of(
+        &self,
+        db: &impl ConnectionTrait,
+        work: &work::Model,
+        envelope: &Envelope,
+    ) -> Result<ReleaseCheck, RegistryError> {
+        let opened = envelope.open::<Release>()?;
+        let digest = opened.digest();
+        if release::Entity::find_by_id(digest.to_string())
+            .one(db)
+            .await?
+            .is_some()
+        {
+            return Ok(ReleaseCheck::Before(digest));
+        }
+        let history = latest_record(db, work.id)
+            .await?
+            .ok_or_else(|| RegistryError::NoStoredRecord(work.name.clone()))
+            .and_then(|last| trusted_history(&work.name, last))?;
+        if opened.parse_unverified()?.name_record != history.owner() {
+            return Err(RegistryError::OwnerNotLatest {
+                name: work.name.clone(),
+                latest: history.owner(),
+            });
+        }
+        let verified = VerifiedRelease::verify(envelope, &history)?;
+        let release = verified.release();
+        check_time(&release.created_at)?;
+        self.limits.check(&release.artifacts)?;
+        check_dependencies(db, release).await?;
+
+        let same_version = release::Entity::find()
+            .filter(release::Column::WorkId.eq(work.id))
+            .filter(release::Column::VersionKey.eq(version_key(&release.version)))
+            .one(db)
+            .await?;
+        match same_version {
+            Some(existing) => Err(RegistryError::VersionExists {
+                name: work.name.clone(),
+                existing: parse_version(&existing.version)?,
+            }),
+            None => Ok(ReleaseCheck::New(Box::new(verified))),
+        }
+    }
+
+    /// Way to download a file.
+    pub async fn download(&self, digest: &Digest) -> Result<Download, RegistryError> {
+        match &self.download_url {
+            Some(url) => Ok(Download::Redirect(format!("{url}/{}", path(digest)))),
+            None => self
+                .storage
+                .get(digest)
+                .await?
+                .map(Download::File)
+                .ok_or(RegistryError::UnknownFile(*digest)),
+        }
     }
 
     /// Releases and owner of a name.
@@ -238,6 +318,14 @@ impl Registry {
             .map(|row| row.signatures.envelope::<Release>(&row.payload))
             .ok_or(RegistryError::UnknownRelease(*digest))
     }
+}
+
+/// Name of a release that is not verified yet, to find the keys that have to sign it
+fn release_name(envelope: &Envelope) -> Result<String, RegistryError> {
+    check_key_hints(envelope)?;
+    let name = envelope.open::<Release>()?.parse_unverified()?.name;
+    validate_package_name(&name)?;
+    Ok(name)
 }
 
 /// Find or add the row for a name and lock it.

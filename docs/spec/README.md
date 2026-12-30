@@ -55,12 +55,11 @@ Clients can fetch `label/latest` pointer -> State_N, and verify any old state by
 Store:
 - works, releases (metadata, signatures, digests)
 - labels, label_states, label_releases, label_entries
-- blobs (digest, size, media_type, storage_url)
 Do NOT store large blobs inside DB.
 
-### Blob Store (S3/MinIO): content-addressed
+### Blob Store (local directory or S3-compatible service): content-addressed
 - Objects stored at keys like: `sha256/<digest>`
-- Server returns signed URLs or public URLs depending on policy.
+- The server sends the files, or redirects to a public URL of the storage. See [ADR-0003](../adr/0003-artifact-storage.md).
 - Client verifies sha256 after download.
 
 ## API Protocol (MVP)
@@ -71,6 +70,7 @@ Base path: `/v1`
 - `GET /v1/works/{name}` → list of releases (version, release_digest, created_at, yanked) + digest of the latest name record
 - `GET /v1/works/{name}/records` → chain of name records with their signatures
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
+- `GET /v1/blobs/{digest}` → content of a file, or a redirect (307) to it
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
 - `GET /v1/label-releases/{label_release_digest}` → label release (curation manifest) + label signature
@@ -82,10 +82,9 @@ All write endpoints accept payload + signature; server verifies against register
 A new payload is answered with 201 and `{ "digest": ... }`. Publishing the same payload again changes nothing and is answered with 200, so a client can safely repeat a request.
 
 - `POST /v1/publish/name-record` → `Envelope` of a NameRecordPayload (claims a name, or rotates its keys)
-- `POST /v1/publish/release` → `Envelope` of a ReleasePayload
+- `POST /v1/publish/release` → `multipart/form-data` with the part `envelope` (`Envelope` of a ReleasePayload) first, then one part with the content of each artifact, named by its digest. Equal files have one part
 - `POST /v1/publish/label-state` → `Envelope` of a LabelStatePayload
 - `POST /v1/publish/label-release` → `Envelope` of a LabelReleasePayload
-- `POST /v1/blobs/initiate` → pre-signed upload URL(s) for MinIO/S3 (optional in MVP)
 
 An error has the form `{ "code": "name_taken", "message": "..." }`:
 
@@ -95,9 +94,10 @@ An error has the form `{ "code": "name_taken", "message": "..." }`:
 | 403 | A name record with `reset`. Only the operator of the registry can add it, and there is no endpoint for it |
 | 404 | The name or the release is not registered |
 | 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record is not the latest one (`name_record_not_latest`) |
-| 422 | The content or a signature is not valid |
+| 413 | The signed sizes exceed the limits of the registry |
+| 422 | The content or a signature is not valid, or the files are not those of the release |
 
-The endpoints for name records and releases are implemented. The registry does not check yet that the artifacts of a release were uploaded, because the storage of files is still open (ADR-0003).
+The endpoints for name records, releases and files are implemented.
 
 Security notes:
 - MVP can require an API token for publish endpoints, but correctness must rely on signature verification.
@@ -183,7 +183,6 @@ Tables (high-level):
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`
 - `label_releases(digest PK, label_pubkey FK, payload, signatures, issued_at)`
 - `label_release_entries(id PK, label_release_digest FK, work_name, version_req, release_digest, role, position, note)`
-- `blobs(digest PK, size, media_type, storage_key, created_at)`
 
 Indexes:
 - label_states(label_pubkey, issued_at desc)
