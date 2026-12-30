@@ -5,11 +5,12 @@ mod common;
 
 use common::{fake_mimium, package};
 use mmmpm_client::plugin::HOST_TARGET;
+use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 use tempfile::TempDir;
@@ -200,4 +201,41 @@ fn proxy_without_mimium_counts_as_not_installed() {
     .output()
     .unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn proxy_without_mimium_runs_another_one_in_path() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path();
+    let paths = ["first", "second", "third"].map(|name| home.join(name));
+    paths.iter().for_each(|path| fs::create_dir(path).unwrap());
+    let proxy = paths[0].join("mimium-cli");
+    symlink(MMMPM, &proxy).unwrap();
+    let run_in = |path: &[PathBuf]| {
+        run(&proxy, home, home, &["--version"])
+            .env("PATH", env::join_paths(path).unwrap())
+            .output()
+            .unwrap()
+    };
+
+    fake_mimium(&paths[2].join("mimium-cli"), "1");
+    let system = PathBuf::from("/bin");
+    let output = run_in(&[paths.as_slice(), &[system]].concat());
+    assert_eq!(text(&output.stdout), "mimium-cli 4.2.0\n");
+
+    // Another installation of mmmpm ends the search instead of calling this one again.
+    fs::copy(MMMPM, paths[1].join("mimium-cli")).unwrap();
+    assert_eq!(run_in(&paths[..2]).status.code(), Some(127));
+}
+
+#[test]
+fn incomplete_installation_is_replaced() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path();
+    let releases = serve_releases();
+    assert!(install(home, &releases, &[]).status.success());
+    let program = home.join(".mmmpm/mimium/4.2.0/mimium-cli");
+    fs::remove_file(&program).unwrap();
+    assert!(install(home, &releases, &[]).status.success());
+    assert!(program.is_file());
 }

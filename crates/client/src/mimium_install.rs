@@ -33,6 +33,9 @@ const DEFAULT_RELEASES: &str = "https://github.com/mimium-org/mimium-rs/releases
 const DEFAULT_FILE: &str = "default";
 /// Name under which mmmpm runs mimium
 const PROXY_NAME: &str = "mimium-cli";
+/// Environment variable that is set for a program in `PATH` that mmmpm runs as `mimium-cli`, so that
+/// two installations of mmmpm do not run each other forever
+const FORWARDED_ENV: &str = "MMMPM_MIMIUM_FORWARDED";
 
 /// Failure to install or start mimium
 #[derive(Debug, Error)]
@@ -208,6 +211,11 @@ async fn download(
         });
     }
     let target = InstalledMimium::in_directory(root, version);
+    // This is only called if the program is missing, so what is there is incomplete.
+    if target.directory.exists() {
+        fs::remove_dir_all(&target.directory)
+            .map_err(FileError::at(FileOperation::Remove, &target.directory))?;
+    }
     Ok(move_into_place(&complete.directory, &target.directory)?)
 }
 
@@ -223,7 +231,7 @@ fn check_start(installed: &InstalledMimium, version: &Version) -> Result<(), Mim
     }
     let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let hint = if reason.contains("libasound") {
-        ". Install the ALSA library, which is in the package libasound2 or alsa-lib, and try again"
+        ". Install the ALSA library, which is in the package libasound2t64, libasound2 or alsa-lib, and try again"
     } else {
         ""
     };
@@ -279,21 +287,45 @@ pub fn is_mimium_proxy(program: Option<OsString>) -> bool {
     })
 }
 
-/// Run the installed mimium-cli with its library.
+/// Run the installed mimium-cli with its library, or else another `mimium-cli` in `PATH`, which the
+/// link to mmmpm would otherwise hide.
 pub fn run_mimium_proxy(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<ExitCode, MimiumInstallError> {
-    let Some(installed) = InstalledMimium::find() else {
-        eprintln!("Error: mimium is not installed. Run 'mmmpm mimium install'");
-        return Ok(ExitCode::from(NOT_INSTALLED_CODE));
+    let (program, variable, value) = match InstalledMimium::find() {
+        Some(installed) => (
+            installed.program(),
+            MIMIUM_LIB_PATH_ENV,
+            extended_library_path(None, Some(&installed.library()))?,
+        ),
+        None => match other_mimium() {
+            Some(program) => (program, FORWARDED_ENV, "1".into()),
+            None => {
+                eprintln!("Error: mimium is not installed. Run 'mmmpm mimium install'");
+                return Ok(ExitCode::from(NOT_INSTALLED_CODE));
+            }
+        },
     };
-    let program = installed.program();
     let mut command = Command::new(&program);
-    command.args(arguments).env(
-        MIMIUM_LIB_PATH_ENV,
-        extended_library_path(None, Some(&installed.library()))?,
-    );
+    command.args(arguments).env(variable, value);
     run_instead(command).map_err(|source| MimiumInstallError::Run { program, source })
+}
+
+/// `mimium-cli` in `PATH` that is not this program
+fn other_mimium() -> Option<PathBuf> {
+    if env::var_os(FORWARDED_ENV).is_some() {
+        return None;
+    }
+    let own = env::current_exe().ok()?.canonicalize().ok()?;
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join(format!("{PROXY_NAME}{EXE_SUFFIX}")))
+        .filter(|path| path.is_file())
+        .find(|path| {
+            path.canonicalize().is_ok_and(|path| {
+                // On Windows, the link is a file of its own beside mmmpm.
+                path != own && (cfg!(unix) || path.parent() != own.parent())
+            })
+        })
 }
 
 /// Replace this process, so that signals reach mimium directly.

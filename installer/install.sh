@@ -14,7 +14,10 @@ main() {
     curl -LsSf "$base/mmmpm-installer.sh" -o "$script"
     sh "$script"
 
-    mmmpm="${XDG_BIN_HOME:-$HOME/.local/bin}/mmmpm"
+    # The same order as in mmmpm-installer.sh
+    bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
+    bin="${MMMPM_INSTALL_DIR:-${CARGO_DIST_FORCE_INSTALL_DIR:-${MMMPM_UNMANAGED_INSTALL:-$bin}}}"
+    mmmpm="$bin/mmmpm"
     if ! "$mmmpm" mimium install; then
         echo "mmmpm is installed, but mimium is not. To try again, run: $mmmpm mimium install" >&2
         exit 1
