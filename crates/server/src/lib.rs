@@ -14,7 +14,7 @@ mod storage;
 mod throttle;
 mod upload;
 
-pub use confirm::Turnstile;
+pub use confirm::{Policy, Turnstile};
 pub use error::{with_sources, RegistryError};
 pub use mmmpm_common::api::Limits;
 pub use operator::{OwnerReset, Removal};

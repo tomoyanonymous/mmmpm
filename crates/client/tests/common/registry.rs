@@ -3,7 +3,7 @@
 use super::mmmpm;
 use actix_web::{web, App, HttpServer};
 use migration::{Migrator, MigratorTrait};
-use mmmpm_server::{configure, Limits, Protection, Registry, Storage, Turnstile};
+use mmmpm_server::{configure, Limits, Policy, Protection, Registry, Storage, Turnstile};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database};
 use serde::de::DeserializeOwned;
 use std::net::TcpListener;
@@ -39,6 +39,7 @@ impl TestRegistry {
                     .unwrap()
                     .with_verify_url(format!("{url}/verify")),
             ),
+            policy: Some(Policy::new("1", "Be nice")),
             ..Protection::default()
         })
     }

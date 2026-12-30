@@ -19,7 +19,7 @@ mmmpm-server reset-owner request.json
 # Accept no new names and releases in the whole registry, for example during an attack
 mmmpm-server pause --reason "We are cleaning up spam"
 mmmpm-server resume
-# Let a key register names without the check in the browser
+# Let a key register names without the check in the browser. The author still has to agree to a policy
 mmmpm-server confirm-key ed25519:...
 ```
 
@@ -27,6 +27,17 @@ mmmpm-server confirm-key ed25519:...
 - If `remove` could not delete all files, correct the cause and repeat it. It also names other releases that have the same files, which stay available.
 - A removal cannot be undone. If a content delivery network is in front of the storage, delete the files from its cache too.
 - Before `reset-owner`, find out by other means than the request that the person is the author. Compare the new key with them.
+
+## Policy
+
+Each registry has its own policy, see [ADR-0010](../adr/0010-registry-policies.md). Without the two variables, authors do not have to agree to anything.
+
+| Variable | Meaning |
+|---|---|
+| `MMMPM_POLICY_FILE` | File with the policy as plain text, which the registry shows at `/policy`. The server reads it when it starts |
+| `MMMPM_POLICY_VERSION` | Name of the version, for example a date. If you change it, all authors have to agree again before their next release. Keep it for corrections that do not change the rules |
+
+The file in `policies/` is for registry.mimium.org. Write your own for another registry.
 
 ## Protection against abuse
 

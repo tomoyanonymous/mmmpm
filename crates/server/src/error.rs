@@ -61,8 +61,14 @@ pub enum RegistryError {
     Yank(#[source] EnvelopeError),
     #[error("The record is not a request to reset the owner of a name")]
     NoReset,
-    #[error("The key {key} is new here. Confirm it at {registry}/confirm?key={key}")]
-    KeyNotConfirmed { key: String, registry: String },
+    #[error(
+        "Nobody confirmed the key {key} in the browser yet. 'mmmpm publish' shows the address"
+    )]
+    KeyNotConfirmed { key: String },
+    #[error("The owner of the key {key} has to agree to the policy of the registry in the browser. 'mmmpm publish' shows the address")]
+    PolicyNotAgreed { key: String },
+    #[error("This address is not valid, or the policy has changed. Run 'mmmpm publish' again to get a new one")]
+    ConfirmationLink,
     #[error("Failed to check the confirmation")]
     Confirmation(#[source] reqwest::Error),
     #[error("The check in the browser does not work now. Try again later")]

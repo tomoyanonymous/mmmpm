@@ -194,10 +194,16 @@ mod with_registry {
         let page = format!("{}/confirm", registry.url);
         let start = error.find(&page).expect(&error);
         let url = error[start..].split([',', ' ']).next().unwrap();
-        let key = url.split_once("?key=").unwrap().1;
+        let query = url.split_once("?key=").unwrap().1;
+        let (key, signature) = query.split_once("&signature=").unwrap();
         assert_eq!(registry.status("works/synth"), 404);
 
-        let form = [("key", key), ("cf-turnstile-response", "token")];
+        let form = [
+            ("key", key),
+            ("cf-turnstile-response", "token"),
+            ("signature", signature),
+            ("agree", "yes"),
+        ];
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let client = reqwest::Client::new();
             let answer = client.post(&page).form(&form).send().await.unwrap();

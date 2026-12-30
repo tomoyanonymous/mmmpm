@@ -6,8 +6,8 @@ use migration::{Migrator, MigratorTrait};
 use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::dsse::Envelope;
 use mmmpm_server::{
-    configure, with_sources, Limits, Protection, Registry, RegistryError, Storage, StorageError,
-    Turnstile,
+    configure, with_sources, Limits, Policy, Protection, Registry, RegistryError, Storage,
+    StorageError, Turnstile,
 };
 use sea_orm::{ConnectOptions, Database, DbConn, DbErr};
 use semver::Version;
@@ -123,6 +123,10 @@ enum ServerError {
     Turnstile(#[source] reqwest::Error),
     #[error("Set both MMMPM_TURNSTILE_SITE_KEY and MMMPM_TURNSTILE_SECRET_KEY, or none of them")]
     IncompleteTurnstile,
+    #[error("Failed to read the policy {path}")]
+    Policy { path: String, source: io::Error },
+    #[error("Set both MMMPM_POLICY_FILE and MMMPM_POLICY_VERSION, or none of them")]
+    IncompletePolicy,
     #[error("MMMPM_TRUST_PROXY has to be 'true' or 'false', not '{0}'")]
     TrustProxy(String),
     #[error("Failed to listen on {address}")]
@@ -203,7 +207,7 @@ async fn run() -> Result<(), ServerError> {
         }
         Some(Command::ConfirmKey { key }) => {
             open_registry(connect().await?)?.confirm_key(&key).await?;
-            println!("{key} can register names");
+            println!("{key} can register names. If the registry has a policy, its owner still has to agree to it");
             Ok(())
         }
         Some(Command::ResetOwner { request, yes }) => {
@@ -239,11 +243,11 @@ async fn serve() -> Result<(), ServerError> {
     Migrator::up(&db, None)
         .await
         .map_err(ServerError::Migrate)?;
-    let registry = open_registry(db)?;
-
-    if protection()?.turnstile.is_none() {
+    let protection = protection()?;
+    if protection.turnstile.is_none() {
         eprintln!("Every key can register names, because MMMPM_TURNSTILE_SITE_KEY and MMMPM_TURNSTILE_SECRET_KEY are not set");
     }
+    let registry = open_registry(db)?.with_protection(protection);
     println!("Serving the registry {} on {address}", registry.url());
     let registry = web::Data::new(registry);
     HttpServer::new(move || App::new().app_data(registry.clone()).configure(configure))
@@ -263,6 +267,7 @@ async fn connect() -> Result<DbConn, ServerError> {
 }
 
 /// Registry with the settings from the environment
+/// Registry without the protection against misuse, which the commands of the operator do not need
 fn open_registry(db: DbConn) -> Result<Registry, ServerError> {
     let url = setting("MMMPM_REGISTRY_URL", DEFAULT_REGISTRY_URL);
     let storage = Storage::open(&setting("MMMPM_STORAGE", DEFAULT_STORAGE), aws_options())?;
@@ -271,9 +276,7 @@ fn open_registry(db: DbConn) -> Result<Registry, ServerError> {
         package: size("MMMPM_MAX_PACKAGE_SIZE", defaults.package)?,
         release: size("MMMPM_MAX_RELEASE_SIZE", defaults.release)?,
     };
-    let registry = Registry::new(db, url, storage)
-        .with_limits(limits)
-        .with_protection(protection()?);
+    let registry = Registry::new(db, url, storage).with_limits(limits);
     Ok(match optional("MMMPM_DOWNLOAD_URL") {
         Some(url) => registry.with_download_url(url),
         None => registry,
@@ -296,6 +299,18 @@ fn protection() -> Result<Protection, ServerError> {
         (None, None) => None,
         _ => return Err(ServerError::IncompleteTurnstile),
     };
+    let policy = match (
+        optional("MMMPM_POLICY_FILE"),
+        optional("MMMPM_POLICY_VERSION"),
+    ) {
+        (Some(path), Some(version)) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|source| ServerError::Policy { path, source })?;
+            Some(Policy::new(version, text))
+        }
+        (None, None) => None,
+        _ => return Err(ServerError::IncompletePolicy),
+    };
     let trust_proxy = match optional("MMMPM_TRUST_PROXY").as_deref() {
         None | Some("false") => false,
         Some("true") => true,
@@ -304,6 +319,7 @@ fn protection() -> Result<Protection, ServerError> {
     let defaults = Protection::default();
     Ok(Protection {
         turnstile,
+        policy,
         trust_proxy,
         package_total: size("MMMPM_MAX_PACKAGE_TOTAL", defaults.package_total)?,
         registry_total: size("MMMPM_MAX_REGISTRY_TOTAL", defaults.registry_total)?,

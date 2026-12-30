@@ -83,8 +83,9 @@ Base path: `/v1`
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
 - `GET /v1/blobs/{digest}` → content of a file, or a redirect (307) to it
 - `GET /v1/limits` → size limits of the registry in bytes: `package` for the archive, `release` for all files of a release
-- `GET /v1/keys/{key}` → `{ "confirmed": true }` if the key can register names
-- `GET /confirm?key={key}` → page on which a person confirms a key in the browser (without `/v1`)
+- `GET /v1/keys/{key}` → `{ "confirmed": true, "agreed": true }`: whether the key can register names, whether its owner agreed to the policy, and `policy`, the digest of the current text, if there is one
+- `GET /confirm?key={key}&signature={signature}` → page on which a person confirms a key and agrees to the policy in the browser (without `/v1`)
+- `GET /policy` → policy of the registry as a page (without `/v1`)
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
 - `GET /v1/label-releases/{label_release_digest}` → label release (curation manifest) + label signature
@@ -106,7 +107,7 @@ An error has the form `{ "code": "name_taken", "message": "..." }`:
 | Status | Meaning |
 |---|---|
 | 400 | The request cannot be read |
-| 403 | A name record with `reset`, which only the operator can add, without an endpoint (`reset_forbidden`), a name that the operator blocked (`name_blocked`), or a new name with a key that nobody confirmed (`key_not_confirmed`) |
+| 403 | A name record with `reset`, which only the operator can add, without an endpoint (`reset_forbidden`), a name that the operator blocked (`name_blocked`), or a new name with a key that nobody confirmed (`key_not_confirmed`), a key whose owner did not agree to the policy (`policy_not_agreed`), or an address of the page for the confirmation that the owner of the key did not sign (`invalid_confirmation`) |
 | 404 | The name or the release is not registered |
 | 408 | The upload stopped or was too slow (`too_slow`) |
 | 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record or the yank statement is not the latest one (`name_record_not_latest`, `yank_not_latest`) |
@@ -162,6 +163,14 @@ A release has only dependencies from the same registry. Packages with `path` or 
 - `previous?: digest` (previous statement about the release, `last_yank` in the list of releases)
 - `created_at: RFC3339`
 
+### ConfirmationRequest (signed by the owner of a key)
+- `schema_version`: `"confirmation-request/v1"`
+- `registry`: URL of the registry
+- `key`: public key
+- `policy`: digest of the current policy, or `null`
+
+It is not transmitted. Both sides write it as JSON without spaces, with the fields in this order. The address of the page for the confirmation has only the signature, as URL-safe base64.
+
 ### LabelReleasePayload (label-signed curation)
 - `schema_version: "label_release/v1"`
 - `label_pubkey`
@@ -215,6 +224,8 @@ Tables (high-level):
 - `release_files(release FK, file, size)`. The rows of a removed release stay until its files are deleted
 - `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, last_yank, removed_at, removed_reason, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
 - `confirmed_keys(key PK, created_at)`
+- `policies(digest PK, text, created_at)`, with every text to which someone agreed
+- `agreements(key, version, policy FK, signature, created_at)`, where `(key, version)` is the primary key
 - `pauses(id PK, reason, created_at)`, with at most one row
 - `labels(pubkey PK, created_at)`
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`

@@ -1,6 +1,6 @@
 //! HTTP interface, described in `docs/spec`
 
-use crate::confirm::{error_page, success_page, Confirmation, CONTENT_SECURITY_POLICY};
+use crate::confirm::{error_page, success_page, Confirmation, Link, CONTENT_SECURITY_POLICY};
 use crate::error::{with_sources, RegistryError};
 use crate::protection::Admitted;
 use crate::registry::{Download, Registry, ReleaseCheck, Stored};
@@ -10,10 +10,9 @@ use actix_web::body::SizedStream;
 use actix_web::http::header::{self, CacheControl, CacheDirective};
 use actix_web::http::StatusCode;
 use actix_web::{get, post, web, HttpRequest, HttpResponse, ResponseError};
-use mmmpm_common::api::{ApiError, KeyStatus, Published, MAX_ENVELOPE_SIZE};
+use mmmpm_common::api::{ApiError, Published, MAX_ENVELOPE_SIZE};
 use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::Envelope;
-use serde::Deserialize;
 
 /// Seconds for which an answer that never changes can be cached
 const IMMUTABLE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
@@ -29,6 +28,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(health)
         .service(confirmation_page)
         .service(confirm)
+        .service(policy)
         .service(
             web::scope("/v1")
                 .service(limits)
@@ -59,26 +59,35 @@ async fn key_status(
     registry: web::Data<Registry>,
     key: web::Path<String>,
 ) -> Result<HttpResponse, RegistryError> {
-    let confirmed = registry.key_is_confirmed(&parse_key(&key)?).await?;
-    Ok(HttpResponse::Ok().json(KeyStatus { confirmed }))
-}
-
-#[derive(Deserialize)]
-struct KeyQuery {
-    key: String,
+    Ok(HttpResponse::Ok().json(registry.key_status(&parse_key(&key)?).await?))
 }
 
 /// Page for the browser of an author, see `confirm`
 #[get("/confirm")]
 async fn confirmation_page(
     registry: web::Data<Registry>,
-    query: web::Query<KeyQuery>,
+    query: Result<web::Query<Link>, actix_web::Error>,
 ) -> HttpResponse {
     let page = async {
-        let page = registry.confirmation_page(&parse_key(&query.key)?).await?;
+        let link = query.map_err(|error| RegistryError::Request(error.to_string()))?;
+        let page = registry.confirmation_page(&link).await?;
         Ok((StatusCode::OK, page.unwrap_or_else(success_page)))
     };
     answer_browser(page.await)
+}
+
+/// Policy of the registry
+#[get("/policy")]
+async fn policy(registry: web::Data<Registry>) -> HttpResponse {
+    registry.policy().map_or_else(
+        || {
+            html(
+                StatusCode::NOT_FOUND,
+                error_page("This registry has no policy."),
+            )
+        },
+        |policy| html(StatusCode::OK, policy.page()),
+    )
 }
 
 #[post("/confirm")]
@@ -263,6 +272,8 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         NoReset => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record"),
         UnknownVersion { .. } => (StatusCode::NOT_FOUND, "unknown_version"),
         KeyNotConfirmed { .. } => (StatusCode::FORBIDDEN, "key_not_confirmed"),
+        ConfirmationLink => (StatusCode::FORBIDDEN, "invalid_confirmation"),
+        PolicyNotAgreed { .. } => (StatusCode::FORBIDDEN, "policy_not_agreed"),
         Confirmation(_) | Turnstile(_) => (StatusCode::BAD_GATEWAY, "confirmation_failed"),
         RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         TooSlow => (StatusCode::REQUEST_TIMEOUT, "too_slow"),

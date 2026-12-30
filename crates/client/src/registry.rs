@@ -4,10 +4,12 @@
 
 use crate::error::{FileError, FileOperation};
 use bytes::Bytes;
+use ed25519_dalek::SigningKey;
 use futures_util::{stream, Stream, TryFutureExt, TryStreamExt};
 use mmmpm_common::api::{ApiError, KeyStatus, Limits, Published, Work};
+use mmmpm_common::confirmation::ConfirmationRequest;
 use mmmpm_common::crypto::{Digest, DigestBuilder, PublicKey};
-use mmmpm_common::dsse::Envelope;
+use mmmpm_common::dsse::{Envelope, EnvelopeError};
 use mmmpm_common::name_record::{NameHistory, NameRecordError};
 use mmmpm_common::release::Artifact;
 use mmmpm_common::PackageLock;
@@ -191,16 +193,24 @@ impl Registry {
         }
     }
 
-    /// Whether a key can register names.
-    pub async fn key_is_confirmed(&self, key: &PublicKey) -> Result<bool, RegistryError> {
+    /// What is missing before a key can publish.
+    pub async fn key_status(&self, key: &PublicKey) -> Result<KeyStatus, RegistryError> {
         let request = self.client.get(self.endpoint(&format!("keys/{key}")));
-        let status: KeyStatus = self.answer(self.send(request).await?).await?;
-        Ok(status.confirmed)
+        self.answer(self.send(request).await?).await
     }
 
-    /// Page on which a person confirms a key.
-    pub fn confirmation_url(&self, key: &PublicKey) -> String {
-        format!("{}/confirm?key={key}", self.url)
+    /// Page on which the owner of a key confirms it, and agrees to this text of the policy.
+    pub fn confirmation_url(
+        &self,
+        key: &SigningKey,
+        policy: Option<Digest>,
+    ) -> Result<String, EnvelopeError> {
+        let public = PublicKey::from(key);
+        let signature = ConfirmationRequest::new(self.url.clone(), public, policy).sign(key)?;
+        Ok(format!(
+            "{}/confirm?key={public}&signature={signature}",
+            self.url
+        ))
     }
 
     /// Size limits of the registry.

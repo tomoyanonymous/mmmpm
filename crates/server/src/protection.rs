@@ -2,14 +2,18 @@
 //!
 //! See ADR-0009.
 
-use crate::confirm::{failure_page, success_page, Confirmation, Turnstile};
-use crate::entity::{confirmed_key, pause, release, release_file, work};
+use crate::confirm::{
+    failure_page, question_page, success_page, Confirmation, Link, Policy, Turnstile,
+};
+use crate::entity::{agreement, confirmed_key, pause, policy, release, release_file, work};
 use crate::error::RegistryError;
 use crate::registry::Registry;
 use crate::throttle::{network, Action, Upload};
 use actix_web::dev::Payload;
 use actix_web::{web, FromRequest, HttpRequest};
 use chrono::Utc;
+use mmmpm_common::api::KeyStatus;
+use mmmpm_common::confirmation::ConfirmationRequest;
 use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::release::Artifact;
 use sea_orm::sea_query::OnConflict;
@@ -26,6 +30,8 @@ use std::net::{IpAddr, SocketAddr};
 pub struct Protection {
     /// Check for new keys. Without it, every key can register names.
     pub turnstile: Option<Turnstile>,
+    /// Rules to which every key has to agree before it publishes
+    pub policy: Option<Policy>,
     /// Whether a proxy in front of the server sets `X-Forwarded-For`. Without a proxy, everyone
     /// could write any address there.
     pub trust_proxy: bool,
@@ -39,6 +45,7 @@ impl Default for Protection {
     fn default() -> Self {
         Self {
             turnstile: None,
+            policy: None,
             trust_proxy: false,
             package_total: 10 * 1024 * 1024 * 1024,
             registry_total: 100 * 1024 * 1024 * 1024,
@@ -105,44 +112,131 @@ impl Registry {
         self.count(Action::Release, name).map(|()| upload)
     }
 
+    pub fn policy(&self) -> Option<&Policy> {
+        self.protection.policy.as_ref()
+    }
+
     /// Page on which a person confirms a key, or `None` if that is not necessary
-    pub async fn confirmation_page(
-        &self,
-        key: &PublicKey,
-    ) -> Result<Option<String>, RegistryError> {
-        if self.is_confirmed(&self.db, key).await? {
+    pub async fn confirmation_page(&self, link: &Link) -> Result<Option<String>, RegistryError> {
+        let status = self.key_status(&link.key).await?;
+        if status.confirmed && status.agreed {
             return Ok(None);
         }
         check_not_paused(&self.db).await?;
-        Ok(self
-            .protection
-            .turnstile
-            .as_ref()
-            .map(|turnstile| turnstile.question_page(key)))
+        self.check_link(link)?;
+        Ok(Some(self.question(link, status)))
     }
 
-    /// Confirm a key after a check by Turnstile. Returns whether it succeeded, and the next page.
+    /// Check that the owner of the key created the address of the page. Otherwise, someone else
+    /// who knows the public key could agree to the policy.
+    fn check_link(&self, link: &Link) -> Result<(), RegistryError> {
+        ConfirmationRequest::new(
+            self.url.clone(),
+            link.key,
+            self.policy().map(|policy| policy.digest),
+        )
+        .verify(&link.signature)
+        .map_err(|_| RegistryError::ConfirmationLink)
+    }
+
+    /// Page with the questions that are missing for a key
+    fn question(&self, link: &Link, status: KeyStatus) -> String {
+        let turnstile = self.protection.turnstile.as_ref();
+        question_page(
+            link,
+            turnstile.filter(|_| !status.confirmed),
+            self.policy().filter(|_| !status.agreed),
+        )
+    }
+
+    /// Confirm a key after a check by Turnstile, and store the agreement to the policy. Returns
+    /// whether it succeeded, and the next page.
     pub async fn confirm(
         &self,
         confirmation: &Confirmation,
         request: &HttpRequest,
     ) -> Result<(bool, String), RegistryError> {
         check_not_paused(&self.db).await?;
-        // Without Turnstile, nothing is stored. These keys would stay confirmed after the operator
-        // turns it on.
-        let Some(turnstile) = &self.protection.turnstile else {
-            return Ok((true, success_page()));
-        };
-        let address = self.sender(request).map(|address| address.to_string());
-        if turnstile
-            .verify(&confirmation.token, address.as_deref())
-            .await?
-        {
-            self.confirm_key(&confirmation.key).await?;
-            Ok((true, success_page()))
-        } else {
-            Ok((false, failure_page(&confirmation.key)))
+        let link = &confirmation.link;
+        self.check_link(link)?;
+        let key = &link.key;
+        let status = self.key_status(key).await?;
+        let policy = self.policy().filter(|_| !status.agreed);
+        let failure = || Ok((false, failure_page(link)));
+        if policy.is_some() && confirmation.agree.is_none() {
+            return failure();
         }
+        // Without Turnstile, the key is not stored as confirmed. It would stay so after the
+        // operator turns Turnstile on.
+        if let Some(turnstile) = self
+            .protection
+            .turnstile
+            .as_ref()
+            .filter(|_| !status.confirmed)
+        {
+            let address = self.sender(request).map(|address| address.to_string());
+            if !turnstile
+                .verify(&confirmation.token, address.as_deref())
+                .await?
+            {
+                return failure();
+            }
+            self.confirm_key(key).await?;
+        }
+        if let Some(policy) = policy {
+            self.agree(link, policy).await?;
+        }
+        Ok((true, success_page()))
+    }
+
+    async fn agree(&self, link: &Link, policy: &Policy) -> Result<(), RegistryError> {
+        let now = Utc::now();
+        policy::Entity::insert(policy::ActiveModel {
+            digest: Set(policy.digest.to_string()),
+            text: Set(policy.text.clone()),
+            created_at: Set(now.into()),
+        })
+        .on_conflict(OnConflict::new().do_nothing().to_owned())
+        .exec_without_returning(&self.db)
+        .await?;
+        agreement::Entity::insert(agreement::ActiveModel {
+            key: Set(link.key.to_string()),
+            version: Set(policy.version.clone()),
+            policy: Set(policy.digest.to_string()),
+            signature: Set(link.signature.clone()),
+            created_at: Set(now.into()),
+        })
+        .on_conflict(OnConflict::new().do_nothing().to_owned())
+        .exec_without_returning(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// Check that the owner of a key agreed to the current version of the policy.
+    pub(crate) async fn check_agreed(
+        &self,
+        db: &impl ConnectionTrait,
+        key: &PublicKey,
+    ) -> Result<(), RegistryError> {
+        if self.has_agreed(db, key).await? {
+            Ok(())
+        } else {
+            Err(RegistryError::PolicyNotAgreed {
+                key: key.to_string(),
+            })
+        }
+    }
+
+    async fn has_agreed(
+        &self,
+        db: &impl ConnectionTrait,
+        key: &PublicKey,
+    ) -> Result<bool, RegistryError> {
+        let Some(policy) = self.policy() else {
+            return Ok(true);
+        };
+        let id = (key.to_string(), policy.version.clone());
+        Ok(agreement::Entity::find_by_id(id).one(db).await?.is_some())
     }
 
     /// Let a key register names, without a check.
@@ -157,9 +251,13 @@ impl Registry {
         Ok(())
     }
 
-    /// Whether a key can register names.
-    pub async fn key_is_confirmed(&self, key: &PublicKey) -> Result<bool, RegistryError> {
-        self.is_confirmed(&self.db, key).await
+    /// What the registry knows about a key
+    pub async fn key_status(&self, key: &PublicKey) -> Result<KeyStatus, RegistryError> {
+        Ok(KeyStatus {
+            confirmed: self.is_confirmed(&self.db, key).await?,
+            agreed: self.has_agreed(&self.db, key).await?,
+            policy: self.policy().map(|policy| policy.digest),
+        })
     }
 
     async fn is_confirmed(
@@ -184,9 +282,9 @@ impl Registry {
         if !self.is_confirmed(db, key).await? {
             return Err(RegistryError::KeyNotConfirmed {
                 key: key.to_string(),
-                registry: self.url.clone(),
             });
         }
+        self.check_agreed(db, key).await?;
         self.count(Action::NewName, &key.to_string())
     }
 
