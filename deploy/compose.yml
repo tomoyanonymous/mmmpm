@@ -47,6 +47,12 @@ services:
       MMMPM_DOWNLOAD_URL:
       MMMPM_MAX_PACKAGE_SIZE:
       MMMPM_MAX_RELEASE_SIZE:
+      MMMPM_MAX_PACKAGE_TOTAL:
+      MMMPM_MAX_REGISTRY_TOTAL:
+      MMMPM_TURNSTILE_SITE_KEY:
+      MMMPM_TURNSTILE_SECRET_KEY:
+      # Clients cannot reach the server without Caddy, because its port is not published.
+      MMMPM_TRUST_PROXY: "true"
     volumes:
       - files:/data/files
     depends_on:

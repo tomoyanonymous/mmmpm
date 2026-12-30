@@ -13,7 +13,7 @@ The files of releases are in a volume on the machine, or in an S3-compatible ser
 
 ## Install
 
-You need a machine with Docker Engine 27 or later, the Compose plugin, and a domain.
+You need a machine with Docker Engine 27 or later, the Compose plugin, and a domain. Files that the server is receiving need up to about 8 GiB of the disk, also if the files of releases are in S3.
 
 1. Point the DNS records of the domain (`A`, and `AAAA` for IPv6) to the machine. If the DNS is at Cloudflare, select "DNS only": its proxy [refuses requests above 100 MB](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/) on the free plan, and releases can have 1 GiB.
 2. Open the ports 22, 80 and 443 in the firewall of the provider, and close all others. A firewall on the machine such as `ufw` [does not apply to ports that Docker publishes](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
@@ -26,6 +26,8 @@ You need a machine with Docker Engine 27 or later, the Compose plugin, and a dom
    cp backup.env.example backup.env
    chmod 600 .env backup.env
    ```
+
+   If the files of releases stay on the machine, set `MMMPM_MAX_REGISTRY_TOTAL` below the free space. Before the registry is public, also set up the [protection against abuse](README.md#protection-against-abuse).
 
 4. Start the registry, and check it:
 

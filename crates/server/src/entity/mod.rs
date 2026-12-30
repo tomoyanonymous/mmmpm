@@ -1,6 +1,8 @@
 //! Rows of the database tables, see the `migration` crate
 
+pub mod confirmed_key;
 pub mod name_record;
+pub mod pause;
 pub mod release;
 pub mod release_file;
 pub mod work;

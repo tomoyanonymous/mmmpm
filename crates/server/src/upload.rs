@@ -4,15 +4,22 @@
 
 use crate::error::RegistryError;
 use actix_multipart::{Field, Multipart};
-use futures_util::TryStreamExt;
+use actix_web::rt::time::timeout;
+use futures_util::{Stream, TryStreamExt};
 use mmmpm_common::api::MAX_ENVELOPE_SIZE;
 use mmmpm_common::crypto::{Digest, DigestBuilder};
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::release::Artifact;
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io::Write;
+use std::time::Duration;
 use tempfile::{NamedTempFile, TempPath};
 
+/// Longest time without any data before the server gives up
+const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// Slowest average speed of an upload, about 1 Mbit/s
+const MIN_BYTES_PER_SECOND: u64 = 128 * 1024;
 /// Name of the first part of the request
 const ENVELOPE_PART: &str = "envelope";
 
@@ -24,16 +31,14 @@ pub struct ReceivedFiles(pub(crate) BTreeMap<Digest, TempPath>);
 
 /// Read the envelope, which has to be the first part.
 pub async fn receive_envelope(parts: &mut Multipart) -> Result<Envelope, RegistryError> {
-    let mut field = parts
-        .try_next()
-        .await
-        .map_err(unreadable)?
+    let mut field = next(parts)
+        .await?
         .filter(|field| field.name() == Some(ENVELOPE_PART))
         .ok_or_else(|| {
             RegistryError::Request(format!("The first part has to be '{ENVELOPE_PART}'"))
         })?;
     let mut json = Vec::new();
-    while let Some(chunk) = field.try_next().await.map_err(unreadable)? {
+    while let Some(chunk) = next(&mut field).await? {
         if json.len() + chunk.len() > MAX_ENVELOPE_SIZE {
             return Err(RegistryError::Request(
                 "The envelope is too large".to_string(),
@@ -45,7 +50,20 @@ pub async fn receive_envelope(parts: &mut Multipart) -> Result<Envelope, Registr
 }
 
 /// Read one part for each file. Equal files have only one part.
+///
+/// The time is limited, so that nobody can keep the place of an upload without sending.
 pub async fn receive_files(
+    parts: &mut Multipart,
+    artifacts: &[Artifact],
+) -> Result<ReceivedFiles, RegistryError> {
+    let size: u64 = artifacts.iter().map(|artifact| artifact.size).sum();
+    let limit = MAX_PAUSE + Duration::from_secs(size / MIN_BYTES_PER_SECOND);
+    timeout(limit, receive_all(parts, artifacts))
+        .await
+        .map_err(|_| RegistryError::TooSlow)?
+}
+
+async fn receive_all(
     parts: &mut Multipart,
     artifacts: &[Artifact],
 ) -> Result<ReceivedFiles, RegistryError> {
@@ -62,7 +80,7 @@ pub async fn receive_files(
     }
 
     let mut received = BTreeMap::new();
-    while let Some(field) = parts.try_next().await.map_err(unreadable)? {
+    while let Some(field) = next(parts).await? {
         let name = field.name().unwrap_or_default().to_string();
         let (digest, size) = name
             .parse::<Digest>()
@@ -89,7 +107,7 @@ async fn receive_file(
     let mut file = NamedTempFile::new().map_err(RegistryError::TemporaryFile)?;
     let mut builder = DigestBuilder::default();
     let mut remaining = size;
-    while let Some(chunk) = field.try_next().await.map_err(unreadable)? {
+    while let Some(chunk) = next(&mut field).await? {
         remaining = remaining
             .checked_sub(chunk.len() as u64)
             .ok_or(RegistryError::ArtifactMismatch(digest))?;
@@ -109,8 +127,8 @@ async fn receive_file(
 /// connection before, they would report a broken connection instead of the reason.
 pub async fn discard(parts: &mut Multipart, limit: u64) {
     let mut remaining = limit;
-    while let Ok(Some(mut field)) = parts.try_next().await {
-        while let Ok(Some(chunk)) = field.try_next().await {
+    while let Ok(Some(mut field)) = next(parts).await {
+        while let Ok(Some(chunk)) = next(&mut field).await {
             match remaining.checked_sub(chunk.len() as u64) {
                 Some(rest) => remaining = rest,
                 None => return,
@@ -119,6 +137,32 @@ pub async fn discard(parts: &mut Multipart, limit: u64) {
     }
 }
 
-fn unreadable(error: impl std::fmt::Display) -> RegistryError {
+/// Next part of a request, or next piece of a part
+async fn next<T, E: Display>(
+    stream: &mut (impl Stream<Item = Result<T, E>> + Unpin),
+) -> Result<Option<T>, RegistryError> {
+    timeout(MAX_PAUSE, stream.try_next())
+        .await
+        .map_err(|_| RegistryError::TooSlow)?
+        .map_err(unreadable)
+}
+
+fn unreadable(error: impl Display) -> RegistryError {
     RegistryError::Request(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    #[actix_web::test]
+    async fn stalled_upload_ends() {
+        tokio::time::pause();
+        let mut silent = stream::pending::<Result<(), String>>();
+        assert!(matches!(
+            next(&mut silent).await,
+            Err(RegistryError::TooSlow)
+        ));
+    }
 }

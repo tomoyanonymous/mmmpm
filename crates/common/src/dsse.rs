@@ -146,10 +146,18 @@ impl<P: Payload> OpenedEnvelope<P> {
 
     /// Whether at least one of `keys` signed the payload.
     pub fn is_signed_by(&self, keys: &[PublicKey]) -> bool {
-        self.signatures.iter().any(|signature| {
-            keys.iter()
-                .any(|key| key.verifies(&self.message, signature))
-        })
+        self.signer(keys).is_some()
+    }
+
+    /// The first of `keys` that signed the payload.
+    pub fn signer(&self, keys: &[PublicKey]) -> Option<PublicKey> {
+        keys.iter()
+            .find(|key| {
+                self.signatures
+                    .iter()
+                    .any(|signature| key.verifies(&self.message, signature))
+            })
+            .copied()
     }
 
     /// Read the payload after checking that one of `keys` signed it.
