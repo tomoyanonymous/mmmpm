@@ -33,8 +33,6 @@ enum CommandError {
     Publish(#[from] PublishError),
     #[error(transparent)]
     GitReference(#[from] GitReferenceError),
-    #[error("Installing '{0}' from a registry is not implemented yet")]
-    RegistryInstallUnsupported(String),
 }
 
 #[derive(Parser)]
@@ -71,15 +69,13 @@ enum Commands {
         /// Full commit hash in the git repository
         #[arg(long, requires = "git")]
         rev: Option<String>,
+        /// Registry URL, for a project that does not use a registry yet
+        #[arg(short, long, conflicts_with_all = ["path", "git"])]
+        registry: Option<String>,
     },
     /// Install the dependencies of the current project
     Install {
-        /// Work reference (not implemented yet)
-        work_ref: Option<String>,
-        /// Version requirement
-        #[arg(short, long)]
-        version: Option<String>,
-        /// Registry URL
+        /// Registry URL, for a project that does not use a registry yet
         #[arg(short, long)]
         registry: Option<String>,
     },
@@ -184,8 +180,9 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             git,
             tag,
             rev,
+            registry,
         } => match (path, git) {
-            (Some(path), _) => handle_add_path(&package_name, &path)?,
+            (Some(path), _) => handle_add_path(&package_name, &path).await?,
             (None, Some(git)) => {
                 let dependency = GitDependency {
                     git,
@@ -193,16 +190,16 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
                     rev,
                     version: None,
                 };
-                handle_add_git(&package_name, &dependency.git, &dependency.reference()?)?
+                let reference = dependency.reference()?;
+                handle_add_git(&package_name, &dependency.git, &reference).await?
             }
-            (None, None) => handle_add(&package_name, semver.as_deref()).await?,
+            (None, None) => {
+                handle_add(&package_name, semver.as_deref(), registry.as_deref()).await?
+            }
         },
-        Commands::Install { work_ref, .. } => match work_ref {
-            Some(work_ref) => return Err(CommandError::RegistryInstallUnsupported(work_ref)),
-            None => handle_install()?,
-        },
+        Commands::Install { registry } => handle_install(registry.as_deref()).await?,
         Commands::Play { file, mimium_args } => {
-            let status = handle_play(file.as_deref(), &mimium_args)?;
+            let status = handle_play(file.as_deref(), &mimium_args).await?;
             let code = status.code().and_then(|code| u8::try_from(code).ok());
             return Ok(code.map_or(ExitCode::FAILURE, ExitCode::from));
         }

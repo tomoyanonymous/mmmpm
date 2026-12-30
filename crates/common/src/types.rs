@@ -1,3 +1,4 @@
+use crate::crypto::Digest;
 use crate::name::module_name;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -186,20 +187,6 @@ impl PackageManifest {
     }
 }
 
-/// Version info from registry
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VersionInfo {
-    pub version: Version,
-    pub checksum: String,
-    pub yanked: bool,
-}
-
-/// Registry response for available versions
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VersionsResponse {
-    pub versions: Vec<VersionInfo>,
-}
-
 /// Format version written to mmmpm.lock
 pub const LOCK_FORMAT_VERSION: u32 = 1;
 
@@ -208,8 +195,8 @@ pub const LOCK_FORMAT_VERSION: u32 = 1;
 pub struct LockedPackage {
     pub name: String,
     pub version: Version,
-    /// Where the package comes from: `path+../my-synth` (relative to the lock file) or
-    /// `git+https://example.com/my-synth.git?tag=v1.0.0`
+    /// Where the package comes from: `path+../my-synth` (relative to the lock file),
+    /// `git+https://example.com/my-synth.git?tag=v1.0.0` or `registry+https://example.com`
     pub source: String,
     /// Other git sources that dependencies use for the same commit, e.g. a second tag
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
@@ -220,7 +207,22 @@ pub struct LockedPackage {
     /// Directory of the package in the repository of a git source, if it is not the root
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subdirectory: Option<String>,
+    /// Digests of a package from a registry
+    #[serde(flatten)]
+    pub pin: Option<RegistryPin>,
 }
+
+/// Digests that keep a package from a registry the same
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryPin {
+    /// Digest of the signed release
+    pub release: Digest,
+    /// Digest of the name record that is the owner of the name
+    pub owner: Digest,
+}
+
+/// Prefix of the source of packages from a registry in the lock file
+pub const REGISTRY_SOURCE_PREFIX: &str = "registry+";
 
 /// Package lock file (mmmpm.lock)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +235,21 @@ pub struct PackageLock {
 }
 
 impl PackageLock {
+    /// URL of the registry from which the packages come. A project uses only one.
+    pub fn registry(&self) -> Option<&str> {
+        self.packages
+            .iter()
+            .find_map(|package| package.source.strip_prefix(REGISTRY_SOURCE_PREFIX))
+    }
+
+    /// Packages from a registry with their digests.
+    pub fn registry_packages(&self) -> impl Iterator<Item = (&LockedPackage, &RegistryPin)> {
+        self.packages
+            .iter()
+            .filter(|package| package.source.starts_with(REGISTRY_SOURCE_PREFIX))
+            .filter_map(|package| package.pin.as_ref().map(|pin| (package, pin)))
+    }
+
     /// Commit recorded for a git source.
     pub fn commit_of(&self, source: &str) -> Option<&str> {
         self.packages

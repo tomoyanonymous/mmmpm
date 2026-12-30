@@ -75,7 +75,6 @@ fn install_reports_conflicts() {
             "shared = { path = \"../shared\", version = \"^2\" }\n",
             "does not satisfy",
         ),
-        ("shared = \"^1.0\"\n", "not supported yet"),
         ("renamed = { path = \"../shared\" }\n", "is named 'shared'"),
         (
             "x-y = { path = \"../xy1\" }\nx_y = { path = \"../xy2\" }\n",

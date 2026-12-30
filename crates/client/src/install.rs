@@ -31,9 +31,12 @@ pub enum InstallError {
 }
 
 /// Resolve the dependencies of a project, then write the lock file and `mmmpm_packages/`.
-pub fn install_project(project_root: &Path) -> Result<Resolution, InstallError> {
+pub async fn install_project(
+    project_root: &Path,
+    registry: Option<&str>,
+) -> Result<Resolution, InstallError> {
     let manifest = read_manifest(project_root)?;
-    let resolution = resolve(project_root, &manifest)?;
+    let resolution = resolve(project_root, &manifest, registry).await?;
     install_resolution(project_root, &resolution)?;
     Ok(resolution)
 }
@@ -48,8 +51,8 @@ pub fn install_resolution(
 }
 
 /// Handle the install command
-pub fn handle_install() -> Result<(), InstallError> {
-    let resolution = install_project(&find_project_root()?)?;
+pub async fn handle_install(registry: Option<&str>) -> Result<(), InstallError> {
+    let resolution = install_project(&find_project_root()?, registry).await?;
     resolution.values().for_each(|p| {
         println!(
             "{} {} ({})",

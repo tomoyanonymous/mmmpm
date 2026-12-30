@@ -17,11 +17,6 @@ mmmpm is an OSS-friendly package registry and client for the music programming l
 cargo install --path ./crates/client
 ```
 
-### Configure a registry
-```bash
-mmmpm config set registry https://registry.mimium.org
-```
-
 ### Initialize a package
 Create a new mmmpm package in the current directory:
 
@@ -55,8 +50,8 @@ type = "library"
 my-filter = { path = "../my-filter" }
 # Package in a git repository
 my-reverb = { git = "https://github.com/someone/my-reverb", tag = "v1.0.0" }
-# Package in a registry (not supported yet)
-# other-package = "^1.0"
+# Package in a registry
+my-delay = "^1.0"
 ```
 
 **Author resolution** (in order):
@@ -80,7 +75,16 @@ mmmpm add my-reverb --git https://github.com/someone/my-reverb --rev <commit has
 
 Both add the package to `mmmpm.toml` and install it. mmmpm runs your `git`, which has to be installed to download these packages, so private repositories work with the credentials that git already uses. mmmpm does not ask for a user name or password, and other people need their own access to install such a package. Submodules are not downloaded.
 
-Adding a package from a registry (`mmmpm add <package-name> "^1.0"`) is not implemented yet.
+Add a package from a registry. Without a version requirement, mmmpm accepts everything compatible with the newest version:
+
+```bash
+mmmpm add my-delay
+mmmpm add my-delay "^1.0"
+```
+
+There is no public registry yet. `--registry <url>` or `MMMPM_REGISTRY` selects one when a project installs its first package from a registry. After that, the project always uses the registry in its `mmmpm.lock`.
+
+mmmpm verifies that the owner of the name signed the release, and that all files are the signed ones. It cannot install packages with native plugins yet.
 
 ### Install the dependencies
 ```bash
@@ -88,13 +92,15 @@ mmmpm install
 ```
 
 This command:
-1. Resolves direct and transitive dependencies. Each package name resolves to one package; different sources for one name are an error.
+1. Resolves direct and transitive dependencies. Each package name resolves to one package; different sources for one name are an error. For packages in a registry, it selects the newest versions that satisfy all requirements.
 2. Links the entry file of each package into `mmmpm_packages/`. Do not commit this directory.
 3. Writes the resolved packages to `mmmpm.lock`
 
-`mmmpm.lock` records the commit of each git package. Commit this file, so that everyone gets the same code even if a tag is moved later. To follow a moved tag, delete `mmmpm.lock` and install again.
+`mmmpm.lock` records the commit of each git package, and the exact release and the owner of each package from a registry. Commit this file, so that everyone gets the same code even if a tag is moved or a new version is published later. To follow a moved tag, delete `mmmpm.lock` and install again. To update a package from a registry, add it again.
 
-Git packages are downloaded once, into `~/.mmmpm/cache`. Set `MMMPM_CACHE_DIR` to use another directory.
+If the owner of a package changed in a way that the previous owner did not sign, mmmpm stops instead of installing new versions. Deleting `mmmpm.lock` also removes this protection.
+
+Packages from git and from registries are downloaded once, into `~/.mmmpm/cache`. Set `MMMPM_CACHE_DIR` to use another directory.
 
 ### Play a project
 ```bash

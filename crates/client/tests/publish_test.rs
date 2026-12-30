@@ -4,9 +4,8 @@
 
 mod common;
 
-use common::{mmmpm, package, stderr_of_failure, write};
+use common::{mmmpm, package, set_version, stderr_of_failure, write};
 use std::fs;
-use std::path::Path;
 
 #[test]
 fn dry_run_lists_files_without_key_or_registry() {
@@ -54,157 +53,18 @@ fn incomplete_packages_are_refused() {
     assert!(error.contains("at most 128"), "{error}");
 }
 
-fn set_version(root: &Path, directory: &str, version: &str) {
-    let path = root.join(directory).join("mmmpm.toml");
-    let manifest = fs::read_to_string(&path).unwrap();
-    let changed = manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
-    fs::write(path, changed).unwrap();
-}
-
 #[cfg(unix)]
 mod with_registry {
-    use super::common::{mmmpm, package, stderr_of_failure, write};
-    use super::set_version;
-    use actix_web::{web, App, HttpServer};
-    use migration::{Migrator, MigratorTrait};
+    use super::common::registry::TestRegistry;
+    use super::common::{package, set_version, stderr_of_failure, write};
     use mmmpm_common::api::Work;
     use mmmpm_common::crypto::Digest;
     use mmmpm_common::dsse::Envelope;
     use mmmpm_common::name_record::NameHistory;
     use mmmpm_common::release::{ArtifactKind, VerifiedRelease};
-    use mmmpm_server::{configure, Limits, Registry, Storage};
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database};
-    use serde::de::DeserializeOwned;
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Read;
-    use std::net::TcpListener;
-    use std::path::Path;
-    use std::process::Output;
-    use std::sync::mpsc;
-    use std::thread;
-    use tempfile::TempDir;
-
-    const LIMITS: Limits = Limits {
-        package: 10_000,
-        release: 20_000,
-    };
-
-    /// Registry on a free port, with a schema of its own in the database
-    struct TestRegistry {
-        url: String,
-        workspace: TempDir,
-        stop: Option<actix_web::dev::ServerHandle>,
-        thread: Option<thread::JoinHandle<()>>,
-    }
-
-    impl TestRegistry {
-        fn start(test: &str) -> Self {
-            let workspace = tempfile::tempdir().unwrap();
-            let storage = workspace.path().join("storage");
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let schema = format!("mmmpm_test_{}_publish_{test}", std::process::id());
-            let (sender, receiver) = mpsc::channel();
-            let registry_url = url.clone();
-            let thread = thread::spawn(move || {
-                actix_web::rt::System::new().block_on(async move {
-                    let database = std::env::var("MMMPM_TEST_DATABASE_URL").unwrap_or_else(|_| {
-                        "postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
-                            .to_string()
-                    });
-                    let mut options = ConnectOptions::new(database);
-                    options
-                        .set_schema_search_path(schema.clone())
-                        .max_connections(4);
-                    let db = Database::connect(options.clone()).await.unwrap();
-                    db.execute_unprepared(&format!("CREATE SCHEMA {schema}"))
-                        .await
-                        .unwrap();
-                    Migrator::up(&db, None).await.unwrap();
-                    let storage = Storage::open(storage.to_str().unwrap(), []).unwrap();
-                    let registry = web::Data::new(
-                        Registry::new(db.clone(), registry_url, storage).with_limits(LIMITS),
-                    );
-                    let server = HttpServer::new(move || {
-                        App::new().app_data(registry.clone()).configure(configure)
-                    })
-                    .workers(1)
-                    .disable_signals()
-                    .listen(listener)
-                    .unwrap()
-                    .run();
-                    sender.send(server.handle()).unwrap();
-                    server.await.unwrap();
-                    // Connections that the worker of the server opened belong to its runtime,
-                    // which has ended. Waiting for an answer on one of them can take forever.
-                    let cleanup = Database::connect(options).await.unwrap();
-                    cleanup
-                        .execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
-                        .await
-                        .unwrap();
-                });
-            });
-            Self {
-                url,
-                workspace,
-                stop: Some(receiver.recv().unwrap()),
-                thread: Some(thread),
-            }
-        }
-
-        fn root(&self) -> &Path {
-            self.workspace.path()
-        }
-
-        /// Run mmmpm in a package with the key of `author`.
-        fn mmmpm(&self, author: &str, directory: &str, args: &[&str]) -> Output {
-            let key = self.root().join("keys").join(author);
-            let envs = [
-                ("MMMPM_KEY_FILE", key.to_str().unwrap()),
-                ("MMMPM_KEY_PASSPHRASE", "correct horse"),
-                ("MMMPM_REGISTRY", &self.url),
-            ];
-            mmmpm(&self.root().join(directory), args, &envs)
-        }
-
-        fn succeed(&self, author: &str, directory: &str, args: &[&str]) {
-            let output = self.mmmpm(author, directory, args);
-            assert!(output.status.success(), "{output:?}");
-        }
-
-        fn get(&self, path: &str) -> Vec<u8> {
-            let url = format!("{}/v1/{path}", self.url);
-            tokio::runtime::Runtime::new().unwrap().block_on(async {
-                let response = reqwest::get(url).await.unwrap();
-                assert!(response.status().is_success(), "{path}");
-                response.bytes().await.unwrap().to_vec()
-            })
-        }
-
-        fn status(&self, path: &str) -> u16 {
-            let url = format!("{}/v1/{path}", self.url);
-            tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(async { reqwest::get(url).await.unwrap().status().as_u16() })
-        }
-
-        fn json<T: DeserializeOwned>(&self, path: &str) -> T {
-            serde_json::from_slice(&self.get(path)).unwrap()
-        }
-    }
-
-    impl Drop for TestRegistry {
-        fn drop(&mut self) {
-            if let Some(handle) = self.stop.take() {
-                // The command is sent right away. The future only waits for the end.
-                drop(handle.stop(false));
-            }
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
 
     fn unpack(archive: &[u8]) -> BTreeMap<String, String> {
         tar::Archive::new(flate2::read::GzDecoder::new(archive))

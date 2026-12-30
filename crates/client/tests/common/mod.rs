@@ -3,6 +3,9 @@
 // Each test file is a crate of its own, and not every one uses all helpers.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod registry;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -39,4 +42,12 @@ pub fn mmmpm(directory: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 pub fn stderr_of_failure(output: Output) -> String {
     assert!(!output.status.success(), "command should fail");
     String::from_utf8(output.stderr).unwrap()
+}
+
+/// Replace the version that [`package`] writes.
+pub fn set_version(root: &Path, directory: &str, version: &str) {
+    let path = root.join(directory).join("mmmpm.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    let changed = manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
+    fs::write(path, changed).unwrap();
 }

@@ -117,6 +117,8 @@ pub enum ReleaseError {
     OtherName { expected: String, found: String },
     #[error("The records of '{name}' do not contain the name record {record} of the release")]
     UnknownNameRecord { name: String, record: Digest },
+    #[error("The release has the digest {found} instead of {expected}")]
+    OtherDigest { expected: Digest, found: Digest },
     #[error("The version has {0} characters, but at most {MAX_VERSION_LENGTH} are allowed")]
     VersionTooLong(usize),
     #[error("A dependency of the release has an invalid name")]
@@ -172,6 +174,37 @@ impl VerifiedRelease {
         let package = release.check_content()?.clone();
         Ok(Self {
             digest: opened.digest(),
+            release,
+            package,
+        })
+    }
+
+    /// Open a release that was verified before, when its digest was pinned.
+    ///
+    /// The digest covers the whole content, so the signatures are not needed again.
+    pub fn from_pinned(
+        envelope: &Envelope,
+        name: &str,
+        pinned: &Digest,
+    ) -> Result<Self, ReleaseError> {
+        let opened = envelope.open::<Release>()?;
+        let digest = opened.digest();
+        if digest != *pinned {
+            return Err(ReleaseError::OtherDigest {
+                expected: *pinned,
+                found: digest,
+            });
+        }
+        let release = opened.parse_unverified()?;
+        if release.name != name {
+            return Err(ReleaseError::OtherName {
+                expected: name.to_string(),
+                found: release.name,
+            });
+        }
+        let package = release.check_content()?.clone();
+        Ok(Self {
+            digest,
             release,
             package,
         })
@@ -365,6 +398,23 @@ mod tests {
             Err(ReleaseError::Envelope(EnvelopeError::NotSigned))
         ));
         assert!(verify(&release(after.owner()), 2, &after).is_ok());
+    }
+
+    #[test]
+    fn pinned_release_needs_no_owner() {
+        let release = release(Digest::of(b"record"));
+        let envelope = Envelope::sign(&release, &[&key(1)]).unwrap();
+        let digest = envelope.open::<Release>().unwrap().digest();
+        let pinned = VerifiedRelease::from_pinned(&envelope, NAME, &digest).unwrap();
+        assert_eq!(pinned.release(), &release);
+        assert!(matches!(
+            VerifiedRelease::from_pinned(&envelope, "other", &digest),
+            Err(ReleaseError::OtherName { .. })
+        ));
+        assert!(matches!(
+            VerifiedRelease::from_pinned(&envelope, NAME, &Digest::of(b"other")),
+            Err(ReleaseError::OtherDigest { .. })
+        ));
     }
 
     #[test]
