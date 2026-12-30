@@ -11,7 +11,9 @@ use mmmpm_client::key::{
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_client::publish::{handle_publish, PublishError};
 use mmmpm_client::update::{handle_update, UpdateError};
+use mmmpm_client::yank::{handle_request_reset, handle_yank, YankError};
 use mmmpm_common::{GitDependency, GitReferenceError};
+use semver::Version;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +30,8 @@ enum CommandError {
     Install(#[from] InstallError),
     #[error(transparent)]
     Update(#[from] UpdateError),
+    #[error(transparent)]
+    Yank(#[from] YankError),
     #[error(transparent)]
     Play(#[from] PlayError),
     #[error(transparent)]
@@ -116,6 +120,19 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Withdraw a published version, so that no project newly selects it
+    Yank {
+        /// Package name
+        package_name: String,
+        /// Version to withdraw
+        version: Version,
+        /// Allow the version again
+        #[arg(long)]
+        undo: bool,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
     /// Manage the key that signs your packages
     Key {
         #[command(subcommand)]
@@ -147,6 +164,14 @@ enum KeyCommands {
     Remember,
     /// Remove the passphrase from the keychain of the operating system
     Forget,
+    /// Print a request for a name whose keys are lost, for the operator of the registry
+    RequestReset {
+        /// Package name
+        package_name: String,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -244,11 +269,21 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
         Commands::Publish { registry, dry_run } => {
             handle_publish(registry.as_deref(), dry_run).await?
         }
+        Commands::Yank {
+            package_name,
+            version,
+            undo,
+            registry,
+        } => handle_yank(&package_name, &version, undo, registry.as_deref()).await?,
         Commands::Key { command } => match command {
             KeyCommands::New { no_passphrase } => handle_key_new(no_passphrase)?,
             KeyCommands::Show => handle_key_show()?,
             KeyCommands::Remember => handle_key_remember()?,
             KeyCommands::Forget => handle_key_forget()?,
+            KeyCommands::RequestReset {
+                package_name,
+                registry,
+            } => handle_request_reset(&package_name, registry.as_deref()).await?,
         },
         Commands::Verify { digest } => {
             println!("Verifying digest: {}", digest);

@@ -209,6 +209,15 @@ impl Registry {
         self.answer(self.send(request).await?).await
     }
 
+    /// Withdraw a release, or allow it again.
+    pub async fn publish_yank(&self, envelope: &Envelope) -> Result<Published, RegistryError> {
+        let request = self
+            .client
+            .post(self.endpoint("publish/yank"))
+            .json(envelope);
+        self.answer(self.send(request).await?).await
+    }
+
     /// Publish a release with its files.
     pub async fn publish_release(
         &self,

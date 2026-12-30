@@ -15,6 +15,7 @@ use mmmpm_common::release::{
     Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseMetadata, ReleaseVersion,
     VerifiedRelease,
 };
+use mmmpm_common::yank::{Yank, YankVersion};
 use mmmpm_server::{configure, Limits, Registry, Storage};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbConn};
 use serde::de::DeserializeOwned;
@@ -23,6 +24,7 @@ const REGISTRY: &str = "https://registry.example.com";
 const TIME: &str = "2026-12-28T00:00:00Z";
 const RECORD: &str = "/v1/publish/name-record";
 const RELEASE: &str = "/v1/publish/release";
+const YANK: &str = "/v1/publish/yank";
 /// Content of the package archive in all releases
 const ARCHIVE: &[u8] = b"archive";
 const LIMITS: Limits = Limits {
@@ -639,5 +641,321 @@ async fn malformed_requests_get_a_json_error() {
     for (request, expected) in requests {
         assert_eq!(error(server.request(request).await), expected);
     }
+    server.remove().await;
+}
+
+fn yank(name_record: Digest, release: Digest, yanked: bool, previous: Option<Digest>) -> Yank {
+    Yank {
+        schema_version: YankVersion::V1,
+        name: "my-synth".to_string(),
+        name_record,
+        release,
+        yanked,
+        previous,
+        created_at: TIME.to_string(),
+    }
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn owner_can_yank_and_allow_a_release() {
+    let server = TestRegistry::new("yank").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let digest = server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
+        .await;
+    let state = || async {
+        let work: Work = server.get("/v1/works/my-synth").await;
+        (work.releases[0].yanked, work.releases[0].last_yank)
+    };
+    assert_eq!(state().await, (false, None));
+
+    let first = sign(&yank(owner, digest, true, None), &[1]);
+    let foreign = sign(&yank(owner, digest, true, None), &[2]);
+    assert_eq!(
+        server.refuse(YANK, &foreign).await,
+        refusal(422, "invalid_yank")
+    );
+    let yanked = server.publish(YANK, &first).await;
+    assert_eq!(state().await, (true, Some(yanked)));
+    // The release itself stays available for projects that locked it.
+    let _: Envelope = server.get(&format!("/v1/releases/{digest}")).await;
+
+    let undone = server
+        .publish(YANK, &sign(&yank(owner, digest, false, Some(yanked)), &[1]))
+        .await;
+    // An old statement does not yank the release again.
+    assert_eq!(server.post(YANK, &first).await.0, StatusCode::OK);
+    assert_eq!(state().await, (false, Some(undone)));
+    let stale = sign(&yank(owner, digest, true, Some(yanked)), &[1]);
+    assert_eq!(
+        server.refuse(YANK, &stale).await,
+        refusal(409, "yank_not_latest")
+    );
+
+    // After a rotation, the old key cannot yank any more.
+    let rotated = server
+        .publish(RECORD, &sign(&record("my-synth", 2, Some(owner)), &[1, 2]))
+        .await;
+    let old_key = sign(&yank(owner, digest, true, Some(undone)), &[1]);
+    assert_eq!(
+        server.refuse(YANK, &old_key).await,
+        refusal(409, "name_record_not_latest")
+    );
+    let old_key = sign(&yank(rotated, digest, true, Some(undone)), &[1]);
+    assert_eq!(
+        server.refuse(YANK, &old_key).await,
+        refusal(422, "invalid_yank")
+    );
+    let unknown = sign(&yank(rotated, Digest::of(b""), true, None), &[2]);
+    assert_eq!(
+        server.refuse(YANK, &unknown).await,
+        refusal(404, "unknown_release")
+    );
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn operator_removes_releases_and_only_unused_files() {
+    let server = TestRegistry::new("remove").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let extra = b"extra";
+    let bad = Release {
+        artifacts: vec![
+            release("my-synth", owner, "1.0.0").artifacts[0].clone(),
+            Artifact {
+                kind: ArtifactKind::Asset,
+                digest: Digest::of(extra),
+                size: extra.len() as u64,
+                media_type: "audio/wav".to_string(),
+                path: Some("extra.wav".to_string()),
+                target: None,
+                abi: None,
+            },
+        ],
+        ..release("my-synth", owner, "1.0.0")
+    };
+    let bad = sign(&bad, &[1]);
+    let (archive, asset) = (
+        Digest::of(ARCHIVE).to_string(),
+        Digest::of(extra).to_string(),
+    );
+    let files = [
+        (archive.as_str(), ARCHIVE),
+        (asset.as_str(), extra.as_slice()),
+    ];
+    let (status, body) = server.upload(&bad, &files).await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let digest = serde_json::from_slice::<Published>(&body).unwrap().digest;
+    let good = sign(&release("my-synth", owner, "1.1.0"), &[1]);
+    server.publish(RELEASE, &good).await;
+    assert_eq!(server.stored_files(), 2);
+
+    // Removed with its own file, but not with the one that the other release has too
+    let version = "1.0.0".parse().unwrap();
+    let removal = server
+        .registry
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (1, 1, 0)
+    );
+    assert_eq!(removal.sharing, ["my-synth 1.1.0"]);
+    assert_eq!(server.stored_files(), 1);
+    let work: Work = server.get("/v1/works/my-synth").await;
+    assert_eq!(versions(&work), ["1.1.0"]);
+    let request = test::TestRequest::get().uri(&format!("/v1/releases/{digest}"));
+    let (status, body) = server.request(request).await;
+    let answer: ApiError = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, StatusCode::GONE);
+    assert!(answer.message.contains("malware"), "{}", answer.message);
+
+    // Neither the same release nor the same version comes back.
+    let (status, body) = server.upload(&bad, &files).await;
+    assert_eq!(error((status, body)), refusal(410, "release_removed"));
+    let again = sign(&release("my-synth", owner, "1.0.0"), &[1]);
+    assert_eq!(
+        server.refuse(RELEASE, &again).await,
+        refusal(409, "version_exists")
+    );
+    // Repeating the command changes nothing.
+    let removal = server
+        .registry
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (0, 0, 0)
+    );
+    let unknown = "3.0.0".parse().unwrap();
+    assert!(server
+        .registry
+        .remove("my-synth", Some(&unknown), "malware")
+        .await
+        .is_err());
+
+    // Without a version, the name is blocked as well.
+    let removal = server
+        .registry
+        .remove("my-synth", None, "spam")
+        .await
+        .unwrap();
+    assert_eq!((removal.releases, removal.deleted), (1, 1));
+    assert_eq!(server.stored_files(), 0);
+    let next = sign(&release("my-synth", owner, "2.0.0"), &[1]);
+    let rotation = sign(&record("my-synth", 2, Some(owner)), &[1, 2]);
+    for (path, envelope) in [(RELEASE, &next), (RECORD, &rotation)] {
+        assert_eq!(
+            server.refuse(path, envelope).await,
+            refusal(403, "name_blocked")
+        );
+    }
+    let statement = sign(&yank(owner, digest, false, None), &[1]);
+    assert_eq!(
+        server.refuse(YANK, &statement).await,
+        refusal(403, "name_blocked")
+    );
+    server.registry.block("my-synth", None).await.unwrap();
+    server.publish(RELEASE, &next).await;
+    assert_eq!(server.stored_files(), 1);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn operator_gives_a_name_to_a_new_owner() {
+    let server = TestRegistry::new("new_owner").await;
+    let first = sign(&record("my-synth", 1, None), &[1]);
+    let owner = server.publish(RECORD, &first).await;
+    let reset = |previous, signer| {
+        let record = NameRecord {
+            reset: true,
+            ..record("my-synth", 2, Some(previous))
+        };
+        sign(&record, &[signer])
+    };
+    // The new owner has to have the key, and nobody can use a request for an earlier state.
+    let without_time = NameRecord {
+        reset: true,
+        created_at: "yesterday".to_string(),
+        ..record("my-synth", 2, Some(owner))
+    };
+    for request in [
+        sign(&without_time, &[2]),
+        reset(owner, 1),
+        reset(Digest::of(b""), 2),
+        sign(&record("my-synth", 2, Some(owner)), &[1, 2]),
+    ] {
+        assert!(server.registry.reset_owner(&request).await.is_err());
+    }
+    let request = reset(owner, 2);
+    let change = server.registry.check_reset(&request).await.unwrap();
+    assert_eq!(change.old_keys, [PublicKey::from(&key(1))]);
+    assert_eq!(change.new_keys, [PublicKey::from(&key(2))]);
+    let work: Work = server.get("/v1/works/my-synth").await;
+    assert_eq!(work.owner, owner);
+
+    server.registry.reset_owner(&request).await.unwrap();
+    let records: Vec<Envelope> = server.get("/v1/works/my-synth/records").await;
+    let history = NameHistory::verify(REGISTRY, "my-synth", &records).unwrap();
+    assert!(history.check_owner(&owner).is_err());
+    let new_owner = history.owner();
+    server
+        .publish(
+            RELEASE,
+            &sign(&release("my-synth", new_owner, "1.0.0"), &[2]),
+        )
+        .await;
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn files_can_be_deleted_after_selecting_the_right_storage() {
+    let server = TestRegistry::new("storage").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
+        .await;
+    let empty = tempfile::tempdir().unwrap();
+    let storage = Storage::open(empty.path().to_str().unwrap(), []).unwrap();
+    let elsewhere = Registry::new(server.db.clone(), REGISTRY, storage);
+    let version = "1.0.0".parse().unwrap();
+    let removal = elsewhere
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (1, 0, 1)
+    );
+    assert_eq!(server.stored_files(), 1);
+    let removal = server
+        .registry
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (0, 1, 0)
+    );
+    assert_eq!(server.stored_files(), 0);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn removal_wins_against_simultaneous_requests() {
+    let server = TestRegistry::new("simultaneous").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let digest = server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
+        .await;
+    let next = sign(&release("my-synth", owner, "2.0.0"), &[1]);
+    let statement = sign(&yank(owner, digest, true, None), &[1]);
+    // Whatever comes first, nothing is visible at the end, and no file is left.
+    let (removal, _, _) = tokio::join!(
+        server.registry.remove("my-synth", None, "spam"),
+        server.post(RELEASE, &next),
+        server.post(YANK, &statement),
+    );
+    removal.unwrap();
+    let work: Work = server.get("/v1/works/my-synth").await;
+    assert_eq!(versions(&work), [""; 0]);
+    assert_eq!(server.stored_files(), 0);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn migration_finds_the_files_of_earlier_releases() {
+    let server = TestRegistry::new("migration").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    // PostgreSQL cannot read this title as JSON.
+    let mut earlier = release("my-synth", owner, "1.0.0");
+    earlier.metadata.title = Some("a\0b".to_string());
+    server.publish(RELEASE, &sign(&earlier, &[1])).await;
+    Migrator::down(&server.db, Some(1)).await.unwrap();
+    Migrator::up(&server.db, None).await.unwrap();
+    let removal = server
+        .registry
+        .remove("my-synth", None, "spam")
+        .await
+        .unwrap();
+    assert_eq!((removal.releases, removal.deleted), (1, 1));
     server.remove().await;
 }

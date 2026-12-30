@@ -8,6 +8,7 @@ This directory contains ADRs documenting architectural decisions for the project
 - [ADR-0005: Package name ownership](0005-package-name-ownership.md)
 - [ADR-0006: Storage of author keys](0006-author-key-storage.md)
 - [ADR-0007: Packages with native plugins](0007-native-plugins.md)
+- [ADR-0008: Yanking and removal of releases](0008-yanking-and-removal.md)
 
 ## Planned ADRs
 - ADR-0002: Label state chain model and verification strictness

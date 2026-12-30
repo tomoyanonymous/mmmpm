@@ -410,6 +410,6 @@ fn print_plugins(abi: Option<&str>, built: &[BuiltPlugin], artifacts: &[Artifact
     }
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }

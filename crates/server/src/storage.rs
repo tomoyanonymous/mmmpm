@@ -89,6 +89,16 @@ impl Storage {
         copied.map_err(StorageError::Write)
     }
 
+    /// Delete a file, and tell whether it existed.
+    pub async fn remove(&self, digest: &Digest) -> Result<bool, StorageError> {
+        let path = path(digest);
+        match self.0.head(&path).await {
+            Ok(_) => Ok(self.0.delete(&path).await.map(|()| true)?),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Read a file, if it exists.
     pub async fn get(&self, digest: &Digest) -> Result<Option<StoredFile>, StorageError> {
         match self.0.get(&path(digest)).await {

@@ -45,6 +45,22 @@ pub enum RegistryError {
     UnknownName(String),
     #[error("There is no release {0}")]
     UnknownRelease(Digest),
+    #[error("'{name}' has no version {version}")]
+    UnknownVersion { name: String, version: Version },
+    #[error("The operator of the registry removed version {version} of '{name}': {reason}")]
+    Removed {
+        name: String,
+        version: String,
+        reason: String,
+    },
+    #[error("The operator of the registry blocked the name '{name}': {reason}")]
+    Blocked { name: String, reason: String },
+    #[error("The statement does not refer to the latest yank statement about the release")]
+    YankNotLatest,
+    #[error("The yank statement is not valid")]
+    Yank(#[source] EnvelopeError),
+    #[error("The record is not a request to reset the owner of a name")]
+    NoReset,
     #[error("There is no file {0}")]
     UnknownFile(Digest),
     #[error(transparent)]
