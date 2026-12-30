@@ -53,12 +53,15 @@ pub fn plugin_file(package: &Path) -> PathBuf {
     directory.join(format!("{DLL_PREFIX}synth{DLL_SUFFIX}"))
 }
 
+/// Version of the program that [`fake_mimium`] writes
+pub const FAKE_MIMIUM_VERSION: &str = "4.2.0";
+
 /// Write a program that prints its arguments, and `abi` when it is asked for the plugin ABI.
 #[cfg(unix)]
 pub fn fake_mimium(path: &Path, abi: &str) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = --print-plugin-abi ]; then echo '{abi}'; else echo \"$*\"; fi\n"
+        "#!/bin/sh\ncase \"$1\" in\n--print-plugin-abi) echo '{abi}';;\n--version) echo 'mimium-cli {FAKE_MIMIUM_VERSION}';;\n*) echo \"$*\";;\nesac\n"
     );
     write(path.to_path_buf(), &script);
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -96,6 +99,13 @@ pub fn mmmpm(directory: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 pub fn stderr_of_failure(output: Output) -> String {
     assert!(!output.status.success(), "command should fail");
     String::from_utf8(output.stderr).unwrap()
+}
+
+/// State in the manifest of a package which versions of mimium it needs.
+pub fn require_mimium(package: &Path, version_req: &str) {
+    let path = package.join("mmmpm.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("mimium = \"{version_req}\"\n{manifest}")).unwrap();
 }
 
 /// Replace the version that [`package`] writes.

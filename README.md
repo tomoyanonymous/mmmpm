@@ -171,7 +171,9 @@ assets = ["samples", "cover.png"]
 mimium = ">=4.1"
 ```
 
-Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet.
+Both lines have to be above `[dependencies]`.
+
+`add`, `install` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add` and `install` skip this check.
 
 ### Native plugins
 A package can contain a plugin for mimium that is written in Rust. This needs mimium 4.2.0 or newer.

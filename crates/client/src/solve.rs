@@ -6,6 +6,7 @@
 //! It works only on data that is already loaded. If something is missing, it says what, and the
 //! caller loads that and starts again.
 
+use crate::mimium::OtherMimium;
 use crate::plugin::UnsupportedSystem;
 use mmmpm_common::module_name;
 use mmmpm_common::release::ReleaseDependency;
@@ -37,8 +38,19 @@ pub struct Index {
     pub versions: BTreeMap<String, Vec<Version>>,
     /// Dependencies of the versions that were considered so far
     pub dependencies: BTreeMap<(String, Version), Vec<ReleaseDependency>>,
-    /// Considered versions whose native plugins do not run on this system
-    pub unsupported: BTreeMap<(String, Version), Box<UnsupportedSystem>>,
+    /// Considered versions that do not work on this computer
+    pub unsupported: BTreeMap<(String, Version), Unsupported>,
+}
+
+/// Reason why a version does not work on this computer
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Unsupported {
+    /// It has no native plugin for this system.
+    #[error(transparent)]
+    System(#[from] Box<UnsupportedSystem>),
+    /// It needs another version of mimium.
+    #[error(transparent)]
+    Mimium(#[from] Box<OtherMimium>),
 }
 
 /// Selected versions by package name
@@ -78,7 +90,7 @@ pub enum Conflict {
         required_by: String,
     },
     #[error(transparent)]
-    System(Box<UnsupportedSystem>),
+    Unsupported(Unsupported),
     #[error("Found no matching versions after {MAX_ATTEMPTS} attempts. Use narrower version requirements")]
     TooManyAttempts,
 }
@@ -140,7 +152,7 @@ fn search(
         }
         let key = (next.name.clone(), version.clone());
         if let Some(unsupported) = index.unsupported.get(&key) {
-            let conflict = Conflict::System(unsupported.clone());
+            let conflict = Conflict::Unsupported(unsupported.clone());
             return Err(Unsolved::Conflict(conflict));
         }
         let dependencies = index
@@ -347,13 +359,15 @@ mod tests {
         };
         index.unsupported.insert(
             ("a".to_string(), Version::new(1, 1, 0)),
-            Box::new(unsupported),
+            Box::new(unsupported).into(),
         );
         let select = |version_req| solve(&index, &[requirement("a", version_req)]);
         assert_eq!(versions(select("^1")), ["a 1.0.0"]);
         assert!(matches!(
             select("^1.1"),
-            Err(Unsolved::Conflict(Conflict::System(_)))
+            Err(Unsolved::Conflict(Conflict::Unsupported(
+                Unsupported::System(_)
+            )))
         ));
     }
 
