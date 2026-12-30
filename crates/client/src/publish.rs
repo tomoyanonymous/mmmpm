@@ -7,14 +7,17 @@ use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FI
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
 use ed25519_dalek::SigningKey;
+use mmmpm_common::api::{LimitError, MAX_ENVELOPE_SIZE};
 use mmmpm_common::crypto::{Digest, DigestBuilder, PublicKey};
 use mmmpm_common::dsse::{Envelope, EnvelopeError};
 use mmmpm_common::name_record::{NameRecord, NameRecordVersion};
 use mmmpm_common::release::{
-    Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseMetadata, ReleaseVersion,
+    Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseError, ReleaseMetadata,
+    ReleaseVersion,
 };
 use mmmpm_common::{validate_package_name, Dependency, PackageManifest, PackageNameError};
 use semver::Version;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
@@ -52,6 +55,14 @@ pub enum PublishError {
         "Version {version} of '{name}' was already published. Raise the version in {MANIFEST_FILE}"
     )]
     VersionExists { name: String, version: Version },
+    #[error(transparent)]
+    Release(#[from] ReleaseError),
+    #[error(transparent)]
+    TooLarge(#[from] LimitError),
+    #[error("The signed list of files has {0} bytes, but at most {MAX_ENVELOPE_SIZE} are allowed. Publish fewer assets, for example by keeping small files in the archive")]
+    TooManyFiles(usize),
+    #[error("{MANIFEST_FILE} is not among the published files. It must not be ignored by git, or an asset")]
+    ManifestMissing,
     #[error("Failed to sign the package")]
     Sign(#[from] EnvelopeError),
 }
@@ -65,7 +76,7 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let registry = Registry::select(registry)?;
 
     let files = PackageFiles::collect(&root, &manifest.assets)?;
-    check_entry(&manifest, &files)?;
+    check_required_files(&manifest, &files)?;
     let archive = files.pack()?;
     let package = artifact(ArtifactKind::Package, archive.path(), None)?;
     let assets = files
@@ -74,54 +85,77 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         .map(|file| artifact(ArtifactKind::Asset, &file.source, Some(file)))
         .collect::<Result<Vec<_>, _>>()?;
     print_summary(&manifest, &files, &package, &assets);
+    let sources = std::iter::once(archive.path())
+        .chain(files.assets.iter().map(|file| file.source.as_path()));
+    let artifacts: Vec<Artifact> = std::iter::once(package).chain(assets).collect();
+    let uploads = uploads(&artifacts, sources);
+    let draft = Release {
+        schema_version: ReleaseVersion::V1,
+        name: manifest.name.clone(),
+        // Replaced as soon as the owner of the name is known
+        name_record: Digest::of(b""),
+        version: manifest.version.clone(),
+        created_at: now(),
+        mimium_req: manifest.mimium_req.clone(),
+        dependencies,
+        artifacts,
+        metadata: ReleaseMetadata {
+            title: manifest.title.clone(),
+            author: manifest.author.clone(),
+            license: manifest.license.clone(),
+            url: manifest.url.clone(),
+        },
+    };
+    draft.check_content()?;
     if dry_run {
         println!("Nothing was published, because of --dry-run");
         return Ok(());
     }
 
-    let name = manifest.name.clone();
-    let owner = check_ownership(&registry, &manifest).await?;
     // Registering a name is permanent, so everything else is checked before.
-    check_dependencies(&registry, &dependencies).await?;
+    let owner = check_ownership(&registry, &manifest).await?;
+    check_dependencies(&registry, &draft.dependencies).await?;
+    registry.limits().await?.check(&draft.artifacts)?;
     let key = author_signing_key()?;
-    let name_record = match owner {
-        Some(record) => record,
+    let (name_record, claim) = match owner {
+        Some(record) => (record, None),
         None => {
-            let record = register_name(&registry, &name, &key).await?;
-            println!("Registered the name '{name}' for your key");
-            record
+            let claim = claim_name(&registry, &manifest.name, &key)?;
+            (claim.open::<NameRecord>()?.digest(), Some(claim))
         }
     };
-
-    let sources = std::iter::once(archive.path())
-        .chain(files.assets.iter().map(|file| file.source.as_path()));
-    let artifacts: Vec<Artifact> = std::iter::once(package).chain(assets).collect();
-    let uploads = uploads(&artifacts, sources);
     let release = Release {
-        schema_version: ReleaseVersion::V1,
-        name: name.clone(),
         name_record,
-        version: manifest.version.clone(),
-        created_at: now(),
-        mimium_req: manifest.mimium_req,
-        dependencies,
-        artifacts,
-        metadata: ReleaseMetadata {
-            title: manifest.title,
-            author: manifest.author,
-            license: manifest.license,
-            url: manifest.url,
-        },
+        ..draft
     };
     let envelope = Envelope::sign(&release, &[&key])?;
+    check_envelope_size(&envelope)?;
+
+    if let Some(claim) = claim {
+        registry.publish_name_record(&claim).await?;
+        println!("Registered the name '{}' for your key", manifest.name);
+    }
     let published = registry.publish_release(&envelope, &uploads).await?;
     println!(
-        "Published {name} {} in {} ({})",
+        "Published {} {} in {} ({})",
+        manifest.name,
         manifest.version,
         registry.url(),
         published.digest
     );
     Ok(())
+}
+
+/// Check that the registry accepts the size of a signed release.
+fn check_envelope_size(envelope: &Envelope) -> Result<(), PublishError> {
+    let size = serde_json::to_string(envelope)
+        .map_err(RegistryError::from)?
+        .len();
+    if size > MAX_ENVELOPE_SIZE {
+        Err(PublishError::TooManyFiles(size))
+    } else {
+        Ok(())
+    }
 }
 
 fn registry_dependencies(
@@ -142,7 +176,14 @@ fn registry_dependencies(
         .collect()
 }
 
-fn check_entry(manifest: &PackageManifest, files: &PackageFiles) -> Result<(), PublishError> {
+/// Check that the archive has the files without which nobody can use the package.
+fn check_required_files(
+    manifest: &PackageManifest,
+    files: &PackageFiles,
+) -> Result<(), PublishError> {
+    if !files.archive.iter().any(|file| file.path == MANIFEST_FILE) {
+        return Err(PublishError::ManifestMissing);
+    }
     let entry = manifest.entry_path();
     // Compared as paths, so that `./main.mmm` is the same file as `main.mmm`.
     let is_entry = |file: &PackageFile| {
@@ -180,7 +221,8 @@ async fn check_ownership(
     let exists = registry.work(&manifest.name).await?.is_some_and(|work| {
         work.releases
             .iter()
-            .any(|release| release.version == manifest.version)
+            // Like the registry, this ignores build metadata.
+            .any(|release| release.version.cmp_precedence(&manifest.version) == Ordering::Equal)
     });
     if exists {
         return Err(PublishError::VersionExists {
@@ -206,11 +248,12 @@ async fn check_dependencies(
     Ok(())
 }
 
-async fn register_name(
+/// Signed record that registers a name for the author
+fn claim_name(
     registry: &Registry,
     name: &str,
     key: &SigningKey,
-) -> Result<Digest, PublishError> {
+) -> Result<Envelope, EnvelopeError> {
     let record = NameRecord {
         schema_version: NameRecordVersion::V1,
         registry: registry.url().to_string(),
@@ -220,10 +263,7 @@ async fn register_name(
         reset: false,
         created_at: now(),
     };
-    let envelope = Envelope::sign(&record, &[key])?;
-    registry.publish_name_record(&envelope).await?;
-    // The digest of what was signed, instead of the one that the registry reports
-    Ok(envelope.open::<NameRecord>()?.digest())
+    Envelope::sign(&record, &[key])
 }
 
 fn artifact(

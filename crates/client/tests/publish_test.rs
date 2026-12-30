@@ -6,6 +6,7 @@ mod common;
 
 use common::{mmmpm, package, stderr_of_failure, write};
 use std::fs;
+use std::path::Path;
 
 #[test]
 fn dry_run_lists_files_without_key_or_registry() {
@@ -44,11 +45,26 @@ fn incomplete_packages_are_refused() {
     write(temp.path().join("b/.gitignore"), "b.mmm\n");
     let error = publish("b");
     assert!(error.contains("entry file 'b.mmm'"), "{error}");
+    write(temp.path().join("b/.gitignore"), "mmmpm.toml\n");
+    let error = publish("b");
+    assert!(error.contains("mmmpm.toml is not among"), "{error}");
+    write(temp.path().join("b/.gitignore"), "");
+    set_version(temp.path(), "b", &format!("1.0.0-{}", "a".repeat(200)));
+    let error = publish("b");
+    assert!(error.contains("at most 128"), "{error}");
+}
+
+fn set_version(root: &Path, directory: &str, version: &str) {
+    let path = root.join(directory).join("mmmpm.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    let changed = manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
+    fs::write(path, changed).unwrap();
 }
 
 #[cfg(unix)]
 mod with_registry {
     use super::common::{mmmpm, package, stderr_of_failure, write};
+    use super::set_version;
     use actix_web::{web, App, HttpServer};
     use migration::{Migrator, MigratorTrait};
     use mmmpm_common::api::Work;
@@ -56,7 +72,7 @@ mod with_registry {
     use mmmpm_common::dsse::Envelope;
     use mmmpm_common::name_record::NameHistory;
     use mmmpm_common::release::{ArtifactKind, VerifiedRelease};
-    use mmmpm_server::{configure, Registry, Storage};
+    use mmmpm_server::{configure, Limits, Registry, Storage};
     use sea_orm::{ConnectOptions, ConnectionTrait, Database};
     use serde::de::DeserializeOwned;
     use std::collections::BTreeMap;
@@ -68,6 +84,11 @@ mod with_registry {
     use std::sync::mpsc;
     use std::thread;
     use tempfile::TempDir;
+
+    const LIMITS: Limits = Limits {
+        package: 10_000,
+        release: 20_000,
+    };
 
     /// Registry on a free port, with a schema of its own in the database
     struct TestRegistry {
@@ -102,7 +123,9 @@ mod with_registry {
                         .unwrap();
                     Migrator::up(&db, None).await.unwrap();
                     let storage = Storage::open(storage.to_str().unwrap(), []).unwrap();
-                    let registry = web::Data::new(Registry::new(db.clone(), registry_url, storage));
+                    let registry = web::Data::new(
+                        Registry::new(db.clone(), registry_url, storage).with_limits(LIMITS),
+                    );
                     let server = HttpServer::new(move || {
                         App::new().app_data(registry.clone()).configure(configure)
                     })
@@ -177,13 +200,6 @@ mod with_registry {
                 let _ = thread.join();
             }
         }
-    }
-
-    fn set_version(root: &Path, directory: &str, version: &str) {
-        let path = root.join(directory).join("mmmpm.toml");
-        let manifest = fs::read_to_string(&path).unwrap();
-        let changed = manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
-        fs::write(path, changed).unwrap();
     }
 
     fn unpack(archive: &[u8]) -> BTreeMap<String, String> {
@@ -266,12 +282,40 @@ mod with_registry {
 
         let error = stderr_of_failure(registry.mmmpm("alice", "synth", &["publish"]));
         assert!(error.contains("already published"), "{error}");
-        set_version(registry.root(), "synth", "0.2.0");
+        set_version(registry.root(), "synth", "0.1.0+build");
+        let error = stderr_of_failure(registry.mmmpm("alice", "synth", &["publish"]));
+        assert!(error.contains("already published"), "{error}");
+        let manifest = registry.root().join("synth/mmmpm.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, text.replace("0.1.0+build", "0.2.0")).unwrap();
         let error = stderr_of_failure(registry.mmmpm("mallory", "synth", &["publish"]));
         assert!(error.contains("belongs to someone else"), "{error}");
         registry.succeed("alice", "synth", &["publish"]);
 
         let work: Work = registry.json("works/my-synth");
         assert_eq!(work.releases.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs PostgreSQL"]
+    fn refused_release_does_not_register_the_name() {
+        let registry = TestRegistry::start("limits");
+        let root = registry.root();
+        package(root, "synth", "my-synth", "");
+        registry.succeed("alice", "synth", &["key", "new"]);
+        let manifest = fs::read_to_string(root.join("synth/mmmpm.toml")).unwrap();
+        write(
+            root.join("synth/mmmpm.toml"),
+            &format!("assets = [\"samples\"]\n{manifest}"),
+        );
+        write(root.join("synth/samples/long.wav"), &"a".repeat(20_000));
+        let error = stderr_of_failure(registry.mmmpm("alice", "synth", &["publish"]));
+        assert!(error.contains("at most 20000 bytes"), "{error}");
+
+        fs::remove_file(root.join("synth/samples/long.wav")).unwrap();
+        (0..1500).for_each(|i| write(root.join(format!("synth/samples/{i}.wav")), &i.to_string()));
+        let error = stderr_of_failure(registry.mmmpm("alice", "synth", &["publish"]));
+        assert!(error.contains("signed list of files"), "{error}");
+        assert_eq!(registry.status("works/my-synth"), 404);
     }
 }

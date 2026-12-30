@@ -61,7 +61,11 @@ impl PackageFiles {
         let mut files = WalkBuilder::new(root)
             .require_git(false)
             .ignore(false)
-            .filter_entry(move |entry| entry.path() != links)
+            // A pattern such as `!.env` in `.gitignore` would include a hidden file again.
+            .filter_entry(move |entry| {
+                let hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+                entry.depth() == 0 || (!hidden && entry.path() != links)
+            })
             .build()
             .filter_map(|entry| match entry {
                 Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_dir()) => None,
@@ -202,7 +206,7 @@ mod tests {
         ]
         .iter()
         .for_each(|path| write(root, path, path));
-        write(root, ".gitignore", "build/\n");
+        write(root, ".gitignore", "build/\n!.env\n");
 
         let assets = ["./samples/".to_string(), "cover.png".to_string()];
         let files = PackageFiles::collect(root, &assets).unwrap();

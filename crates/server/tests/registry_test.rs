@@ -556,6 +556,7 @@ async fn release_needs_exactly_its_files() {
 #[ignore = "needs PostgreSQL"]
 async fn signed_sizes_are_limited() {
     let server = TestRegistry::new("sizes").await;
+    assert_eq!(server.get::<Limits>("/v1/limits").await, LIMITS);
     let owner = server
         .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
         .await;

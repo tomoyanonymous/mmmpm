@@ -2673,11 +2673,13 @@ name = "mmmpm-client"
 version = "0.1.0"
 dependencies = [
  "actix-web",
+ "bytes",
  "chrono",
  "clap",
  "dirs",
  "ed25519-dalek",
  "flate2",
+ "futures-util",
  "ignore",
  "migration",
  "mmmpm-common",

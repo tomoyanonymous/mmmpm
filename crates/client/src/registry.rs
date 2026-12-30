@@ -2,9 +2,12 @@
 //!
 //! The registry is not trusted: signatures and digests are verified here again.
 
-use mmmpm_common::api::{ApiError, Published, Work};
+use bytes::Bytes;
+use futures_util::{stream, Stream, TryFutureExt, TryStreamExt};
+use mmmpm_common::api::{ApiError, Limits, Published, Work};
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::{NameHistory, NameRecordError};
+
 use reqwest::multipart::{Form, Part};
 use reqwest::{Body, Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -42,8 +45,6 @@ pub enum RegistryError {
         registry: String,
         source: NameRecordError,
     },
-    #[error("Failed to read {}", .path.display())]
-    File { path: PathBuf, source: io::Error },
     #[error("Failed to write the request")]
     Serialize(#[from] serde_json::Error),
 }
@@ -110,6 +111,12 @@ impl Registry {
         self.get(&format!("works/{name}")).await
     }
 
+    /// Size limits of the registry.
+    pub async fn limits(&self) -> Result<Limits, RegistryError> {
+        let request = self.client.get(self.endpoint("limits"));
+        self.answer(self.send(request).await?).await
+    }
+
     /// Register a name.
     pub async fn publish_name_record(
         &self,
@@ -130,13 +137,7 @@ impl Registry {
     ) -> Result<Published, RegistryError> {
         let mut form = Form::new().text("envelope", serde_json::to_string(envelope)?);
         for upload in files {
-            let file = File::open(&upload.path)
-                .await
-                .map_err(|source| RegistryError::File {
-                    path: upload.path.clone(),
-                    source,
-                })?;
-            let body = Body::wrap_stream(ReaderStream::new(file));
+            let body = Body::wrap_stream(read_file(upload.path.clone()));
             form = form.part(
                 upload.name.clone(),
                 Part::stream_with_length(body, upload.size),
@@ -190,6 +191,20 @@ impl Registry {
             source,
         }
     }
+}
+
+/// Content of a file, which is opened only when it is needed.
+///
+/// A release can have more files than a process can open at the same time.
+fn read_file(path: PathBuf) -> impl Stream<Item = io::Result<Bytes>> {
+    let opened = File::open(path.clone()).map_ok(ReaderStream::new);
+    // The answer to the request does not tell otherwise which file is the reason.
+    stream::once(opened).try_flatten().map_err(move |error| {
+        io::Error::new(
+            error.kind(),
+            format!("Failed to read {}: {error}", path.display()),
+        )
+    })
 }
 
 #[cfg(test)]

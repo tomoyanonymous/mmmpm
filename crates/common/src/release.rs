@@ -33,6 +33,19 @@ pub struct Release {
     pub metadata: ReleaseMetadata,
 }
 
+impl Release {
+    /// Check everything that does not depend on the owner of the name, and return the archive.
+    pub fn check_content(&self) -> Result<&Artifact, ReleaseError> {
+        let version_length = self.version.to_string().len();
+        if version_length > MAX_VERSION_LENGTH {
+            return Err(ReleaseError::VersionTooLong(version_length));
+        }
+        check_dependencies(self)?;
+        check_artifacts(&self.artifacts)?;
+        package_archive(&self.artifacts)
+    }
+}
+
 impl Payload for Release {
     const TYPE: &'static str = "application/vnd.mmmpm.release.v1+json";
 }
@@ -156,13 +169,7 @@ impl VerifiedRelease {
                     record: claimed.name_record,
                 })?;
         let release = opened.verify(keys)?;
-        let version_length = release.version.to_string().len();
-        if version_length > MAX_VERSION_LENGTH {
-            return Err(ReleaseError::VersionTooLong(version_length));
-        }
-        check_dependencies(&release)?;
-        check_artifacts(&release.artifacts)?;
-        let package = package_archive(&release.artifacts)?;
+        let package = release.check_content()?.clone();
         Ok(Self {
             digest: opened.digest(),
             release,
@@ -243,13 +250,13 @@ fn check_artifacts(artifacts: &[Artifact]) -> Result<(), ReleaseError> {
         })
 }
 
-fn package_archive(artifacts: &[Artifact]) -> Result<Artifact, ReleaseError> {
+fn package_archive(artifacts: &[Artifact]) -> Result<&Artifact, ReleaseError> {
     let packages: Vec<&Artifact> = artifacts
         .iter()
         .filter(|artifact| artifact.kind == ArtifactKind::Package)
         .collect();
     match packages.as_slice() {
-        [package] => Ok((*package).clone()),
+        [package] => Ok(package),
         packages => Err(ReleaseError::PackageArchives(packages.len())),
     }
 }

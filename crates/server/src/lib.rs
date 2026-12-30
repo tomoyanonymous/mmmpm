@@ -11,7 +11,8 @@ mod storage;
 mod upload;
 
 pub use error::{with_sources, RegistryError};
+pub use mmmpm_common::api::Limits;
 pub use registry::{Registry, Stored};
 pub use routes::configure;
 pub use storage::{Storage, StorageError};
-pub use upload::{Limits, ReceivedFiles};
+pub use upload::ReceivedFiles;

@@ -71,6 +71,7 @@ Base path: `/v1`
 - `GET /v1/works/{name}/records` → chain of name records with their signatures
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
 - `GET /v1/blobs/{digest}` → content of a file, or a redirect (307) to it
+- `GET /v1/limits` → size limits of the registry in bytes: `package` for the archive, `release` for all files of a release
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
 - `GET /v1/label-releases/{label_release_digest}` → label release (curation manifest) + label signature
@@ -105,7 +106,7 @@ Security notes:
 
 ## Payload Formats (MVP JSON)
 
-Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). An envelope has at most 16 signatures, and a name record at most 16 keys. A version has at most 128 characters, and a package name at most 251, because mimium loads the package from the file `<module name>.mmm` and common file systems limit a file name to 255 bytes. The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
+Every payload is signed and transmitted in a DSSE envelope, as decided in [ADR-0001](../adr/0001-signed-payloads.md). An envelope has at most 256 KiB and 16 signatures, and a name record at most 16 keys. A version has at most 128 characters, and a package name at most 251, because mimium loads the package from the file `<module name>.mmm` and common file systems limit a file name to 255 bytes. The signature covers the exact payload bytes, and a digest is the SHA-256 of these bytes.
 
 ### NameRecordPayload (owner-signed)
 - `schema_version: "name/v1"`
@@ -128,7 +129,7 @@ Fields (draft):
 - `artifacts: [ { kind, digest, size, media_type, path?, target?, abi? } ]`, where `kind` is `"package"` for the archive of the package (exactly one), `"asset"` for a file beside it, or `"plugin"` for a native plugin ([ADR-0007](../adr/0007-native-plugins.md)). An asset has a `path` in the package, and a plugin has a `target` and an `abi`. The registry tells where to download a digest, so the location can change without a new signature.
 - `metadata: { title?, author, license, url? }`. Unknown fields are allowed here only, so more can follow, such as `bpm`.
 
-The archive is a tar file compressed with gzip. Its paths are relative to the root of the package, which contains `mmmpm.toml`. Paths in the archive and of assets use `/`, stay inside of the package, contain only characters that every system allows, and differ by more than case.
+The archive is a tar file compressed with gzip. Its paths are relative to the root of the package, which contains `mmmpm.toml`. Paths in the archive and of assets use `/`, stay inside of the package, contain only characters and names that every system allows ([Windows reserves some names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)), and differ by more than case. A file cannot have the path of a directory.
 
 A release has only dependencies from the same registry. Packages with `path` or `git` dependencies cannot be published.
 
