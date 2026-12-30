@@ -27,8 +27,13 @@ pub enum MimiumError {
         /// What the program reported
         stderr: String,
     },
-    #[error("'{program} --version' did not print a version ({status}). A package states which versions of mimium it needs")]
-    NoVersion { program: String, status: ExitStatus },
+    #[error("'{program} --version' did not print a version ({status}), but a package needs certain versions of mimium. {stderr}")]
+    NoVersion {
+        program: String,
+        status: ExitStatus,
+        /// What the program reported
+        stderr: String,
+    },
 }
 
 /// Package that does not work with the installed version of mimium
@@ -45,6 +50,8 @@ pub struct OtherMimium {
 #[derive(Debug)]
 pub struct Mimium {
     program: OsString,
+    /// Whether the user selected the executable
+    is_selected: bool,
     plugin_abi: OnceCell<String>,
     /// `None` inside if mimium is not installed
     version: OnceCell<Option<Version>>,
@@ -53,8 +60,10 @@ pub struct Mimium {
 impl Mimium {
     /// Executable that the user selected, or the one in `PATH`.
     pub fn select() -> Self {
+        let selected = env::var_os(MIMIUM_CLI_ENV);
         Self {
-            program: env::var_os(MIMIUM_CLI_ENV).unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into()),
+            is_selected: selected.is_some(),
+            program: selected.unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into()),
             plugin_abi: OnceCell::new(),
             version: OnceCell::new(),
         }
@@ -82,12 +91,15 @@ impl Mimium {
     }
 
     /// Installed version, or `None` if mimium is not installed.
+    ///
+    /// An executable that the user selected has to exist, since a typing error would otherwise
+    /// turn off the check.
     pub fn version(&self) -> Result<Option<&Version>, MimiumError> {
         if let Some(version) = self.version.get() {
             return Ok(version.as_ref());
         }
         let version = match Command::new(&self.program).arg("--version").output() {
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) if !self.is_selected && is_not_installed(&error) => None,
             Err(error) => return Err(self.failed(error)),
             Ok(output) => {
                 let version = Some(&output)
@@ -96,6 +108,7 @@ impl Mimium {
                     .ok_or_else(|| MimiumError::NoVersion {
                         program: self.name(),
                         status: output.status,
+                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
                     })?;
                 Some(version)
             }
@@ -155,14 +168,27 @@ fn parse_version(output: &str) -> Option<Version> {
     output.split_whitespace().last()?.parse().ok()
 }
 
+/// Whether a program is missing. A directory in `PATH` that cannot be read is no reason to stop.
+fn is_not_installed(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied
+    )
+}
+
 /// Whether an installed version satisfies a requirement. A pre-release counts as the release that
-/// it leads to, since somebody who uses it wants to try exactly that.
+/// it leads to, since somebody who uses it wants to try exactly that. Only a requirement that names
+/// pre-releases itself is compared with the exact version.
 fn satisfies(installed: &Version, required: &VersionReq) -> bool {
     let release = Version {
         pre: Prerelease::EMPTY,
         ..installed.clone()
     };
-    required.matches(installed) || required.matches(&release)
+    let names_prerelease = required
+        .comparators
+        .iter()
+        .any(|comparator| !comparator.pre.is_empty());
+    required.matches(installed) || (!names_prerelease && required.matches(&release))
 }
 
 #[cfg(test)]
@@ -187,5 +213,7 @@ mod tests {
         assert!(!check("5.0.0", "^4.2"));
         assert!(check("4.3.0-alpha.1", ">=4.2"));
         assert!(!check("4.2.0-alpha.1", ">=4.3"));
+        assert!(check("4.3.0-alpha.2", ">=4.3.0-alpha.2"));
+        assert!(!check("4.3.0-alpha.1", ">=4.3.0-alpha.2"));
     }
 }

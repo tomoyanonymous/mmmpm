@@ -229,11 +229,13 @@ struct Found {
 /// Resolve the direct and transitive dependencies of the project in `project_root`.
 ///
 /// Tags and versions stay as recorded in the lock file while they fit the manifest. `registry`
-/// selects the registry of a project that does not use one yet.
+/// selects the registry of a project that does not use one yet. The packages in `unlocked` get the
+/// newest versions from the registry, whatever the lock file says.
 pub async fn resolve(
     project_root: &Path,
     manifest: &PackageManifest,
     registry: Option<&str>,
+    unlocked: &[&str],
 ) -> Result<Resolution, ResolveError> {
     let project = ResolvedPackage {
         manifest: manifest.clone(),
@@ -254,7 +256,8 @@ pub async fn resolve(
         found.packages
     } else {
         let registry = Registry::for_project(registry, &lock)?;
-        resolve_registry_packages(found, &manifest.name, &registry, &lock, &mimium).await?
+        resolve_registry_packages(found, &manifest.name, &registry, &lock, unlocked, &mimium)
+            .await?
     };
     check_module_names(&manifest.name, &resolution)?;
     Ok(resolution)
@@ -300,6 +303,7 @@ async fn resolve_registry_packages(
     project_name: &str,
     registry: &Registry,
     lock: &PackageLock,
+    unlocked: &[&str],
     mimium: &Mimium,
 ) -> Result<Resolution, ResolveError> {
     let reserved = found
@@ -308,9 +312,16 @@ async fn resolve_registry_packages(
         .map(|(name, package)| (module_name(name), package.location()))
         .chain([(module_name(project_name), "this project".to_string())])
         .collect();
-    let fetched = fetch(registry, lock, &found.requirements, reserved, mimium)
-        .await
-        .map_err(Box::new)?;
+    let fetched = fetch(
+        registry,
+        lock,
+        unlocked,
+        &found.requirements,
+        reserved,
+        mimium,
+    )
+    .await
+    .map_err(Box::new)?;
     let fetched = fetched
         .into_iter()
         .map(|(name, package)| (name, from_registry(package, registry)));

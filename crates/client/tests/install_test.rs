@@ -113,9 +113,10 @@ fn versions_follow_the_requirements() {
     let error = stderr_of_failure(registry.mmmpm("bob", "app", &["install"]));
     assert!(error.contains("newest one is 0.1.0"), "{error}");
 
+    set_dependencies(&registry, "");
     let error = stderr_of_failure(registry.mmmpm("bob", "app", &["add", "unknown-name"]));
     assert!(
-        error.contains("no stable version of 'unknown-name'"),
+        error.contains("'unknown-name' is not registered"),
         "{error}"
     );
 }

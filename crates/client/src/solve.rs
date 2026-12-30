@@ -372,6 +372,14 @@ mod tests {
     }
 
     #[test]
+    fn prerelease_has_to_be_requested() {
+        let index = index(&[("a", "1.0.0", &[]), ("a", "2.0.0-beta", &[])]);
+        let select = |version_req| solve(&index, &[requirement("a", version_req)]);
+        assert_eq!(versions(select("*")), ["a 1.0.0"]);
+        assert_eq!(versions(select("^2.0.0-beta")), ["a 2.0.0-beta"]);
+    }
+
+    #[test]
     fn locked_version_is_kept_while_it_fits() {
         let mut index = index(&[("a", "1.0.0", &[]), ("a", "1.1.0", &[])]);
         index.locked.insert("a".to_string(), Version::new(1, 0, 0));

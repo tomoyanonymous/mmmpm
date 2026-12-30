@@ -120,11 +120,13 @@ struct KnownName {
 
 /// Select versions for the requirements, and download the packages that are not in the cache.
 ///
-/// Versions in the lock file are kept if they satisfy the requirements. `reserved` has the module
+/// Versions in the lock file are kept if they satisfy the requirements, except for the packages in
+/// `unlocked`. The owners in the lock file are checked for all packages. `reserved` has the module
 /// names that packages from other sources use, with a description of each source.
 pub async fn fetch(
     registry: &Registry,
     lock: &PackageLock,
+    unlocked: &[&str],
     requirements: &[Requirement],
     reserved: BTreeMap<String, String>,
     mimium: &Mimium,
@@ -133,6 +135,7 @@ pub async fn fetch(
         reserved,
         locked: lock
             .registry_packages()
+            .filter(|(package, _)| !unlocked.contains(&package.name.as_str()))
             .map(|(package, _)| (package.name.clone(), package.version.clone()))
             .collect(),
         ..Index::default()

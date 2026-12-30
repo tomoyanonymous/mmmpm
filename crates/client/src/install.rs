@@ -40,7 +40,7 @@ pub async fn install_project(
     allow_plugins: bool,
 ) -> Result<Resolution, InstallError> {
     let manifest = read_manifest(project_root)?;
-    let resolution = resolve(project_root, &manifest, registry).await?;
+    let resolution = resolve(project_root, &manifest, registry, &[]).await?;
     allow_plugins_of(&resolution, allow_plugins)?;
     install_resolution(project_root, &resolution)?;
     Ok(resolution)

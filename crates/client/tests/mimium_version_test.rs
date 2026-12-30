@@ -27,8 +27,12 @@ fn requirement_of_project_and_local_packages_is_checked() {
     package(workspace, "synth", "synth", "");
     require_mimium(&workspace.join("synth"), ">=4.3");
 
-    // Packages can be installed before mimium.
-    assert!(install(workspace).status.success());
+    // Packages can be installed before mimium, but a selected executable has to exist.
+    let error = stderr_of_failure(install(workspace));
+    assert!(error.contains("not found. Install mimium"), "{error}");
+    let empty = workspace.to_str().unwrap();
+    let output = mmmpm(&workspace.join("app"), &["install"], &[("PATH", empty)]);
+    assert!(output.status.success(), "{output:?}");
     fs::remove_file(workspace.join("app/mmmpm.lock")).unwrap();
 
     fake_mimium(&workspace.join("mimium"), "1");
@@ -53,11 +57,15 @@ fn mimium_is_only_asked_if_a_package_has_a_requirement() {
     let workspace = temp.path();
     package(workspace, "app", "app", "");
     fake_mimium(&workspace.join("mimium"), "1");
-    write(workspace.join("mimium"), "#!/bin/sh\necho unknown\n");
+    write(
+        workspace.join("mimium"),
+        "#!/bin/sh\necho unknown\necho broken library >&2\n",
+    );
     assert!(install(workspace).status.success());
     require_mimium(&workspace.join("app"), ">=4.2");
     let error = stderr_of_failure(install(workspace));
     assert!(error.contains("did not print a version"), "{error}");
+    assert!(error.contains("broken library"), "{error}");
 }
 
 mod with_registry {
@@ -103,13 +111,23 @@ mod with_registry {
                 run(&registry, "synth", &["publish"]);
             });
         fake_mimium(&root.join("mimium"), "1");
-        let text = run(&registry, "app", &["add", "synth", "^0.1"]);
+        let text = run(&registry, "app", &["add", "synth"]);
         assert!(text.contains("Added synth 0.1.0"), "{text}");
+        let manifest = || fs::read_to_string(root.join("app/mmmpm.toml")).unwrap();
+        assert!(manifest().contains("synth = \"^0.1.0\""), "{}", manifest());
         let error = stderr_of_failure(command(&registry, "app", &["add", "synth", "^0.1.1"]));
         assert!(
             error.contains("'synth' 0.1.1 needs mimium >=4.3"),
             "{error}"
         );
+
+        // With a newer mimium, the locked version stays until the package is added again.
+        write(root.join("mimium"), "#!/bin/sh\necho mimium-cli 4.3.0\n");
+        let text = run(&registry, "app", &["install"]);
+        assert!(text.contains("synth 0.1.0"), "{text}");
+        let text = run(&registry, "app", &["add", "synth"]);
+        assert!(text.contains("Added synth 0.1.1"), "{text}");
+        assert!(manifest().contains("synth = \"^0.1.1\""), "{}", manifest());
 
         // The lock file stays in use, or nothing is installed.
         let old = "#!/bin/sh\necho mimium-cli 4.0.0\n";
