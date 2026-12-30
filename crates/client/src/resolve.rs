@@ -3,11 +3,15 @@
 //! mimium prefixes the functions of a module with the module name only, so two copies of a package
 //! cannot be loaded together. Every package name therefore resolves to exactly one package.
 
+use crate::fetch::{fetch, FetchError, FetchedPackage};
 use crate::git::{checkout, resolve_tag, validate_url, GitError};
 use crate::project::{read_lock, read_manifest, relative_path, ProjectError};
+use crate::registry::{Registry, RegistryError};
+use crate::solve::Requirement;
 use mmmpm_common::{
     module_name, validate_package_name, Dependency, GitDependency, GitReference, GitReferenceError,
-    LockedPackage, PackageLock, PackageManifest, PackageNameError,
+    LockedPackage, PackageLock, PackageManifest, PackageNameError, PathDependency, RegistryPin,
+    REGISTRY_SOURCE_PREFIX,
 };
 use semver::{Version, VersionReq};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +31,10 @@ pub enum ResolveError {
         required_by: String,
         source: Box<DependencyError>,
     },
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+    #[error(transparent)]
+    Fetch(#[from] Box<FetchError>),
     #[error("'{name}' required by '{required_by}' has the same name as this project")]
     SameNameAsProject { name: String, required_by: String },
     #[error("Conflicting sources for '{name}': {known} and {found} (required by '{required_by}')")]
@@ -49,8 +57,6 @@ pub enum ResolveError {
 pub enum DependencyError {
     #[error(transparent)]
     Name(#[from] PackageNameError),
-    #[error("Registry dependencies are not supported yet. Use {{ path = \"...\" }} instead")]
-    RegistryUnsupported,
     #[error("Package directory {} not found", .path.display())]
     DirectoryNotFound { path: PathBuf, source: io::Error },
     #[error("Package directory {} is outside of the git repository {url}", .path.display())]
@@ -81,6 +87,16 @@ pub enum PackageSource {
     Path(PathBuf),
     /// Commit in a git repository
     Git(GitSource),
+    /// Release in a registry
+    Registry(RegistrySource),
+}
+
+/// Release in a registry
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrySource {
+    /// URL of the registry
+    pub url: String,
+    pub pin: RegistryPin,
 }
 
 /// Commit in a git repository
@@ -112,6 +128,7 @@ impl fmt::Display for PackageSource {
         match self {
             Self::Path(root) => write!(f, "{}", root.display()),
             Self::Git(git) => write!(f, "{}?{}#{}", git.url, git.reference, git.commit),
+            Self::Registry(registry) => write!(f, "{}", registry.url),
         }
     }
 }
@@ -140,7 +157,7 @@ impl ResolvedPackage {
 
     fn subdirectory(&self) -> Option<String> {
         match &self.source {
-            PackageSource::Path(_) => None,
+            PackageSource::Path(_) | PackageSource::Registry(_) => None,
             PackageSource::Git(git) => {
                 Some(relative_path(&git.checkout, &self.root)).filter(|path| path != ".")
             }
@@ -164,11 +181,18 @@ impl ResolvedPackage {
 
     /// Lock file entry of the package, for a project in `project_root`.
     pub fn to_locked(&self, project_root: &Path) -> LockedPackage {
-        let (source, commit) = match &self.source {
-            PackageSource::Path(root) => {
-                (format!("path+{}", relative_path(project_root, root)), None)
-            }
-            PackageSource::Git(git) => (git.locked_name(), Some(git.commit.clone())),
+        let (source, commit, pin) = match &self.source {
+            PackageSource::Path(root) => (
+                format!("path+{}", relative_path(project_root, root)),
+                None,
+                None,
+            ),
+            PackageSource::Git(git) => (git.locked_name(), Some(git.commit.clone()), None),
+            PackageSource::Registry(registry) => (
+                format!("{REGISTRY_SOURCE_PREFIX}{}", registry.url),
+                None,
+                Some(registry.pin),
+            ),
         };
         LockedPackage {
             name: self.manifest.name.clone(),
@@ -177,6 +201,7 @@ impl ResolvedPackage {
             other_sources: self.other_sources.clone(),
             commit,
             subdirectory: self.subdirectory(),
+            pin,
         }
     }
 }
@@ -184,12 +209,21 @@ impl ResolvedPackage {
 /// Resolved packages by package name
 pub type Resolution = BTreeMap<String, ResolvedPackage>;
 
+/// Packages found so far, and what they need from the registry
+#[derive(Debug, Default)]
+struct Found {
+    packages: Resolution,
+    requirements: Vec<Requirement>,
+}
+
 /// Resolve the direct and transitive dependencies of the project in `project_root`.
 ///
-/// A tag keeps the commit recorded in the lock file, even if it was moved in its repository.
-pub fn resolve(
+/// Tags and versions stay as recorded in the lock file while they fit the manifest. `registry`
+/// selects the registry of a project that does not use one yet.
+pub async fn resolve(
     project_root: &Path,
     manifest: &PackageManifest,
+    registry: Option<&str>,
 ) -> Result<Resolution, ResolveError> {
     let project = ResolvedPackage {
         manifest: manifest.clone(),
@@ -198,30 +232,119 @@ pub fn resolve(
         other_sources: BTreeSet::new(),
     };
     let lock = read_lock(project_root)?;
-    let resolution = resolve_dependencies(Resolution::new(), &manifest.name, &project, &lock)?;
+    let found = resolve_dependencies(Found::default(), &manifest.name, &project, &lock)?;
+    let resolution = if found.requirements.is_empty() {
+        found.packages
+    } else {
+        let registry = Registry::for_project(registry, &lock)?;
+        resolve_registry_packages(found, &manifest.name, &registry, &lock).await?
+    };
     check_module_names(&resolution)?;
     Ok(resolution)
 }
 
+/// Add the packages from the registry, which can only depend on packages in the same registry.
+async fn resolve_registry_packages(
+    found: Found,
+    project_name: &str,
+    registry: &Registry,
+    lock: &PackageLock,
+) -> Result<Resolution, ResolveError> {
+    check_registry_names(&found.packages, project_name, &found.requirements, registry)?;
+    let fetched = fetch(registry, lock, &found.requirements)
+        .await
+        .map_err(Box::new)?;
+    fetched.values().try_for_each(|package| {
+        check_registry_names(
+            &found.packages,
+            project_name,
+            &package.requirements,
+            registry,
+        )
+    })?;
+    let fetched = fetched
+        .into_iter()
+        .map(|(name, package)| (name, from_registry(package, registry)));
+    Ok(found.packages.into_iter().chain(fetched).collect())
+}
+
+fn from_registry(package: FetchedPackage, registry: &Registry) -> ResolvedPackage {
+    ResolvedPackage {
+        manifest: package.manifest,
+        root: package.root,
+        source: PackageSource::Registry(RegistrySource {
+            url: registry.url().to_string(),
+            pin: RegistryPin {
+                release: package.release,
+                owner: package.owner,
+            },
+        }),
+        other_sources: BTreeSet::new(),
+    }
+}
+
+/// Reject packages from the registry whose names belong to other packages of the project.
+fn check_registry_names(
+    packages: &Resolution,
+    project_name: &str,
+    requirements: &[Requirement],
+    registry: &Registry,
+) -> Result<(), ResolveError> {
+    requirements.iter().try_for_each(|requirement| {
+        let name = requirement.name.clone();
+        let required_by = requirement.required_by.clone();
+        if name == project_name {
+            return Err(ResolveError::SameNameAsProject { name, required_by });
+        }
+        packages.get(&name).map_or(Ok(()), |known| {
+            Err(ResolveError::ConflictingSources {
+                name,
+                known: known.location(),
+                found: registry.url().to_string(),
+                required_by,
+            })
+        })
+    })
+}
+
 fn resolve_dependencies(
-    resolution: Resolution,
+    found: Found,
     project_name: &str,
     parent: &ResolvedPackage,
     lock: &PackageLock,
-) -> Result<Resolution, ResolveError> {
+) -> Result<Found, ResolveError> {
     let required_by = &parent.manifest.name;
     parent
         .manifest
         .dependencies
         .iter()
-        .try_fold(resolution, |resolution, (name, dependency)| {
-            let package = load_dependency(name, dependency, parent, lock).map_err(|source| {
-                ResolveError::Dependency {
-                    name: name.clone(),
-                    required_by: required_by.clone(),
-                    source: Box::new(source),
+        .try_fold(found, |found, (name, dependency)| {
+            let failed = |source| ResolveError::Dependency {
+                name: name.clone(),
+                required_by: required_by.clone(),
+                source: Box::new(source),
+            };
+            let Found {
+                packages,
+                mut requirements,
+            } = found;
+            let local = match dependency {
+                Dependency::Registry(version_req) => {
+                    validate_package_name(name).map_err(|error| failed(error.into()))?;
+                    requirements.push(Requirement {
+                        name: name.clone(),
+                        version_req: version_req.clone(),
+                        required_by: required_by.clone(),
+                    });
+                    return Ok(Found {
+                        packages,
+                        requirements,
+                    });
                 }
-            })?;
+                Dependency::Path(path) => LocalDependency::Path(path),
+                Dependency::Git(git) => LocalDependency::Git(git),
+            };
+            let package = load_dependency(name, local, parent, lock).map_err(failed)?;
 
             if name == project_name {
                 return Err(ResolveError::SameNameAsProject {
@@ -229,13 +352,16 @@ fn resolve_dependencies(
                     required_by: required_by.clone(),
                 });
             }
-            match resolution.get(name) {
+            match packages.get(name) {
                 Some(known) if known.root == package.root => {
                     let merged = known.clone().with_source_of(&package);
-                    Ok(resolution
-                        .into_iter()
-                        .chain([(name.clone(), merged)])
-                        .collect())
+                    Ok(Found {
+                        packages: packages
+                            .into_iter()
+                            .chain([(name.clone(), merged)])
+                            .collect(),
+                        requirements,
+                    })
                 }
                 Some(known) => Err(ResolveError::ConflictingSources {
                     name: name.clone(),
@@ -244,34 +370,42 @@ fn resolve_dependencies(
                     required_by: required_by.clone(),
                 }),
                 None => {
-                    let extended = resolution
-                        .into_iter()
-                        .chain([(name.clone(), package.clone())])
-                        .collect();
+                    let extended = Found {
+                        packages: packages
+                            .into_iter()
+                            .chain([(name.clone(), package.clone())])
+                            .collect(),
+                        requirements,
+                    };
                     resolve_dependencies(extended, project_name, &package, lock)
                 }
             }
         })
 }
 
+/// Dependency that does not come from the registry
+enum LocalDependency<'a> {
+    Path(&'a PathDependency),
+    Git(&'a GitDependency),
+}
+
 fn load_dependency(
     name: &str,
-    dependency: &Dependency,
+    dependency: LocalDependency,
     parent: &ResolvedPackage,
     lock: &PackageLock,
 ) -> Result<ResolvedPackage, DependencyError> {
     validate_package_name(name)?;
     let (root, source, version) = match dependency {
-        Dependency::Path(path) => {
+        LocalDependency::Path(path) => {
             let (root, source) = locate_path(&path.path, parent)?;
             (root, source, &path.version)
         }
-        Dependency::Git(git) => {
-            let source = fetch(git, lock)?;
+        LocalDependency::Git(git) => {
+            let source = fetch_commit(git, lock)?;
             let root = source.checkout.clone();
             (root, PackageSource::Git(source), &git.version)
         }
-        Dependency::Registry(_) => return Err(DependencyError::RegistryUnsupported),
     };
     let manifest = read_manifest(&root)?;
 
@@ -310,7 +444,8 @@ fn locate_path(
             source,
         })?;
     let source = match &parent.source {
-        PackageSource::Path(_) => PackageSource::Path(root.clone()),
+        // Path dependencies of packages from a registry are never followed.
+        PackageSource::Path(_) | PackageSource::Registry(_) => PackageSource::Path(root.clone()),
         PackageSource::Git(git) if root.starts_with(&git.checkout) => parent.source.clone(),
         PackageSource::Git(git) => {
             return Err(DependencyError::OutsideRepository {
@@ -322,7 +457,10 @@ fn locate_path(
     Ok((root, source))
 }
 
-fn fetch(dependency: &GitDependency, lock: &PackageLock) -> Result<GitSource, DependencyError> {
+fn fetch_commit(
+    dependency: &GitDependency,
+    lock: &PackageLock,
+) -> Result<GitSource, DependencyError> {
     let url = &dependency.git;
     validate_url(url)?;
     let reference = dependency.reference()?;

@@ -2,18 +2,22 @@
 //!
 //! The registry is not trusted: signatures and digests are verified here again.
 
+use crate::error::{FileError, FileOperation};
 use bytes::Bytes;
 use futures_util::{stream, Stream, TryFutureExt, TryStreamExt};
 use mmmpm_common::api::{ApiError, Limits, Published, Work};
+use mmmpm_common::crypto::{Digest, DigestBuilder};
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::{NameHistory, NameRecordError};
+use mmmpm_common::release::Artifact;
+use mmmpm_common::PackageLock;
 
 use reqwest::multipart::{Form, Part};
 use reqwest::{Body, Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use std::env;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
@@ -45,6 +49,14 @@ pub enum RegistryError {
         registry: String,
         source: NameRecordError,
     },
+    #[error(
+        "The project uses the registry {locked}, not {selected}. To change it, delete mmmpm.lock"
+    )]
+    OtherRegistry { locked: String, selected: String },
+    #[error("The registry {registry} sent wrong content for the file {digest}")]
+    Content { registry: String, digest: Digest },
+    #[error(transparent)]
+    File(#[from] FileError),
     #[error("Failed to write the request")]
     Serialize(#[from] serde_json::Error),
 }
@@ -86,6 +98,22 @@ impl Registry {
         })
     }
 
+    /// Use the registry of a project: the one in its lock file, or else like [`Registry::select`].
+    pub fn for_project(url: Option<&str>, lock: &PackageLock) -> Result<Self, RegistryError> {
+        let Some(locked) = lock.registry() else {
+            return Self::select(url);
+        };
+        let locked = Self::select(Some(locked))?;
+        let selected = url.map(|url| Self::select(Some(url))).transpose()?;
+        match selected {
+            Some(selected) if selected.url != locked.url => Err(RegistryError::OtherRegistry {
+                locked: locked.url,
+                selected: selected.url,
+            }),
+            _ => Ok(locked),
+        }
+    }
+
     /// URL that identifies the registry in name records.
     pub fn url(&self) -> &str {
         &self.url
@@ -109,6 +137,48 @@ impl Registry {
     /// Releases of a name, or `None` if it is not registered.
     pub async fn work(&self, name: &str) -> Result<Option<Work>, RegistryError> {
         self.get(&format!("works/{name}")).await
+    }
+
+    /// Release with its signatures, or `None` if the registry does not have it.
+    pub async fn release(&self, digest: &Digest) -> Result<Option<Envelope>, RegistryError> {
+        self.get(&format!("releases/{digest}")).await
+    }
+
+    /// Download a file of a release to `target`, and check that it is the signed content.
+    pub async fn download(&self, artifact: &Artifact, target: &Path) -> Result<(), RegistryError> {
+        let request = self
+            .client
+            .get(self.endpoint(&format!("blobs/{}", artifact.digest)));
+        let response = self.send(request).await?;
+        if !response.status().is_success() {
+            return Err(self.refusal(response).await);
+        }
+        let wrong_content = || RegistryError::Content {
+            registry: self.url.clone(),
+            digest: artifact.digest,
+        };
+        let mut file =
+            std::fs::File::create(target).map_err(FileError::at(FileOperation::Create, target))?;
+        let mut content = response.bytes_stream();
+        let mut digest = DigestBuilder::default();
+        let mut remaining = artifact.size;
+        while let Some(part) = content
+            .try_next()
+            .await
+            .map_err(|source| self.failed(source))?
+        {
+            remaining = remaining
+                .checked_sub(part.len() as u64)
+                .ok_or_else(wrong_content)?;
+            digest.update(&part);
+            file.write_all(&part)
+                .map_err(FileError::at(FileOperation::Write, target))?;
+        }
+        if remaining == 0 && digest.finish() == artifact.digest {
+            Ok(())
+        } else {
+            Err(wrong_content())
+        }
     }
 
     /// Size limits of the registry.
@@ -175,14 +245,19 @@ impl Registry {
         if status.is_success() {
             return response.json().await.map_err(|source| self.failed(source));
         }
+        Err(self.refusal(response).await)
+    }
+
+    async fn refusal(&self, response: Response) -> RegistryError {
+        let status = response.status();
         let registry = self.url.clone();
-        Err(match response.json::<ApiError>().await {
+        match response.json::<ApiError>().await {
             Ok(error) => RegistryError::Refused {
                 registry,
                 message: error.message,
             },
             Err(_) => RegistryError::Status { registry, status },
-        })
+        }
     }
 
     fn failed(&self, source: reqwest::Error) -> RegistryError {
@@ -210,6 +285,23 @@ fn read_file(path: PathBuf) -> impl Stream<Item = io::Result<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_file_decides_the_registry() {
+        let lock: PackageLock =
+            toml::from_str("version = 1\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+https://locked.example\"\n")
+                .unwrap();
+        let url = |flag| Registry::for_project(flag, &lock).map(|registry| registry.url);
+        assert_eq!(url(None).unwrap(), "https://locked.example");
+        assert_eq!(
+            url(Some("https://locked.example/")).unwrap(),
+            "https://locked.example"
+        );
+        assert!(matches!(
+            url(Some("https://other.example")),
+            Err(RegistryError::OtherRegistry { .. })
+        ));
+    }
 
     #[test]
     fn url_has_one_spelling() {

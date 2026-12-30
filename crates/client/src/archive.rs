@@ -2,18 +2,22 @@
 
 use crate::error::{FileError, FileOperation};
 use crate::project::PACKAGES_DIR;
+use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ignore::WalkBuilder;
-use mmmpm_common::path::{validate_package_paths, PackagePathError};
-use std::fs::File;
+use mmmpm_common::path::{validate_package_path, validate_package_paths, PackagePathError};
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use tar::{Builder, EntryType, Header};
+use tar::{Archive, Builder, EntryType, Header};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
-/// Failure to pack a package
+/// Size limit of the unpacked files of an archive in bytes. Larger files have to be assets.
+const MAX_UNPACKED_SIZE: u64 = 512 * 1024 * 1024;
+
+/// Failure to pack or unpack a package
 #[derive(Debug, Error)]
 pub enum ArchiveError {
     #[error("Failed to list the files of the package")]
@@ -32,6 +36,12 @@ pub enum ArchiveError {
     File(#[from] FileError),
     #[error("Failed to pack the files")]
     Pack(#[source] io::Error),
+    #[error("The files of the package have more than {MAX_UNPACKED_SIZE} bytes without the assets. Large files such as recordings have to be assets")]
+    TooLarge,
+    #[error("Failed to read the archive")]
+    Read(#[source] io::Error),
+    #[error("The archive contains '{0}', which is not a regular file")]
+    SpecialEntry(String),
 }
 
 /// File of a package
@@ -101,6 +111,14 @@ impl PackageFiles {
     ///
     /// Equal files give equal archives, because times and owners are left out.
     pub fn pack(&self) -> Result<NamedTempFile, ArchiveError> {
+        let size = self.archive.iter().try_fold(0, |total: u64, file| {
+            let metadata = fs::metadata(&file.source)
+                .map_err(FileError::at(FileOperation::Read, &file.source))?;
+            Ok::<_, ArchiveError>(total.saturating_add(metadata.len()))
+        })?;
+        if size > MAX_UNPACKED_SIZE {
+            return Err(ArchiveError::TooLarge);
+        }
         let file = NamedTempFile::new().map_err(ArchiveError::Pack)?;
         let encoder = GzEncoder::new(&file, Compression::best());
         let builder = self
@@ -174,10 +192,56 @@ fn append<W: io::Write>(
     Ok(builder)
 }
 
+/// Unpack an archive into an empty directory, and return the paths of its files.
+///
+/// Only regular files with valid paths are written, so nothing gets outside of `directory`.
+pub fn unpack(archive: &Path, directory: &Path) -> Result<Vec<String>, ArchiveError> {
+    let file = File::open(archive).map_err(FileError::at(FileOperation::Read, archive))?;
+    // A small archive can expand to a huge amount of data, also in its headers.
+    let content = GzDecoder::new(file).take(2 * MAX_UNPACKED_SIZE);
+    let mut archive = Archive::new(content);
+    let entries = archive.entries().map_err(ArchiveError::Read)?;
+    let unpacked = entries.map(|entry| {
+        let mut entry = entry.map_err(ArchiveError::Read)?;
+        let path = String::from_utf8(entry.path_bytes().into_owned()).map_err(|error| {
+            let lossy = String::from_utf8_lossy(error.as_bytes()).into_owned();
+            ArchiveError::NotUnicode(lossy.into())
+        })?;
+        if entry.header().entry_type() != EntryType::Regular {
+            return Err(ArchiveError::SpecialEntry(path));
+        }
+        validate_package_path(&path)?;
+        let target = directory.join(&path);
+        let size = entry.size();
+        let written = |entry: &mut dyn Read| {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            // Fails if the file exists, for example because the path occurs twice.
+            io::copy(entry, &mut File::create_new(&target)?)
+        };
+        written(&mut entry).map_err(FileError::at(FileOperation::Write, &target))?;
+        Ok((path, size))
+    });
+    let (paths, _) = unpacked.into_iter().try_fold(
+        (Vec::new(), 0u64),
+        |(mut paths, total), entry: Result<(String, u64), ArchiveError>| {
+            let (path, size) = entry?;
+            let total = total.saturating_add(size);
+            if total > MAX_UNPACKED_SIZE {
+                return Err(ArchiveError::TooLarge);
+            }
+            paths.push(path);
+            Ok((paths, total))
+        },
+    )?;
+    validate_package_paths(paths.iter().map(String::as_str))?;
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn write(root: &Path, path: &str, content: &str) {
         let path = root.join(path);
@@ -257,6 +321,68 @@ mod tests {
         assert!(matches!(
             PackageFiles::collect(directory.path(), &[]),
             Err(ArchiveError::PrivateKey(_))
+        ));
+    }
+
+    #[test]
+    fn packed_files_can_be_unpacked() {
+        let directory = tempfile::tempdir().unwrap();
+        let (source, target) = (directory.path().join("a"), directory.path().join("b"));
+        let long = format!("src/{}/雨.mmm", "deep/".repeat(40).trim_end_matches('/'));
+        write(&source, "main.mmm", "fn dsp(){ 0.0 }");
+        write(&source, &long, "rain");
+        let packed = PackageFiles::collect(&source, &[]).unwrap().pack().unwrap();
+        let paths = unpack(packed.path(), &target).unwrap();
+        assert_eq!(paths, ["main.mmm", &long]);
+        assert_eq!(fs::read_to_string(target.join(&long)).unwrap(), "rain");
+    }
+
+    /// Archive with entries that `pack` never writes.
+    fn hostile_archive(entries: &[(&[u8], EntryType)]) -> NamedTempFile {
+        let file = NamedTempFile::new().unwrap();
+        let mut builder = Builder::new(GzEncoder::new(&file, Compression::fast()));
+        entries.iter().for_each(|(path, kind)| {
+            let mut header = Header::new_gnu();
+            // `set_path` would refuse these paths.
+            header.as_old_mut().name[..path.len()].copy_from_slice(path);
+            header.set_entry_type(*kind);
+            header.set_size(1);
+            header.set_cksum();
+            builder.append(&header, &b"x"[..]).unwrap();
+        });
+        builder.into_inner().unwrap().finish().unwrap();
+        file
+    }
+
+    #[test]
+    fn hostile_archives_are_rejected() {
+        let regular = EntryType::Regular;
+        let unpack = |entries: &[(&[u8], EntryType)]| {
+            let directory = tempfile::tempdir().unwrap();
+            let target = directory.path().join("package");
+            let result = unpack(hostile_archive(entries).path(), &target);
+            assert!(!directory.path().join("evil").exists());
+            result.unwrap_err()
+        };
+        assert!(matches!(
+            unpack(&[(b"../evil", regular)]),
+            ArchiveError::Path(PackagePathError::NotInside(_))
+        ));
+        assert!(matches!(
+            unpack(&[(b"/tmp/evil", regular)]),
+            ArchiveError::Path(PackagePathError::NotInside(_))
+        ));
+        assert!(matches!(
+            unpack(&[(b"link", EntryType::Symlink)]),
+            ArchiveError::SpecialEntry(_)
+        ));
+        assert!(matches!(
+            unpack(&[(b"a", regular), (b"a", regular)]),
+            ArchiveError::File(_)
+        ));
+        assert!(matches!(
+            unpack(&[(b"\xff", regular)]),
+            ArchiveError::NotUnicode(_)
         ));
     }
 

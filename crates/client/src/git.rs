@@ -3,9 +3,9 @@
 //! The `git` executable does the network access, so that the credentials and proxies a user has
 //! configured for git also work here.
 
+use crate::cache::{cache_dir, move_into_place, temporary_directory, CacheError};
 use crate::error::{FileError, FileOperation};
 use sha2::{Digest, Sha256};
-use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
 
-/// Environment variable that selects the directory for downloaded packages
-const CACHE_DIR_ENV: &str = "MMMPM_CACHE_DIR";
 /// Bytes of the URL hash used in the name of a checkout directory
 const URL_HASH_BYTES: usize = 8;
 
@@ -35,8 +33,8 @@ const UNREADABLE_REPOSITORY_MESSAGES: [&str; 8] = [
 /// Failure to get a package from a git repository
 #[derive(Debug, Error)]
 pub enum GitError {
-    #[error("Could not determine home directory. Set {CACHE_DIR_ENV}")]
-    HomeDirectory,
+    #[error(transparent)]
+    Cache(#[from] CacheError),
     #[error("git not found. Install git (https://git-scm.com) to use git dependencies")]
     GitNotFound,
     #[error("Failed to run git")]
@@ -118,13 +116,7 @@ pub fn checkout(url: &str, commit: &str) -> Result<PathBuf, GitError> {
 
 fn download(url: &str, commit: &str, repository_dir: &Path, target: &Path) -> Result<(), GitError> {
     eprintln!("Fetching {url} ({commit})");
-    fs::create_dir_all(repository_dir)
-        .map_err(FileError::at(FileOperation::Create, repository_dir))?;
-    // Only a complete checkout is moved to `target`, so an interrupted download leaves nothing.
-    let temporary = tempfile::Builder::new()
-        .prefix(".download-")
-        .tempdir_in(repository_dir)
-        .map_err(FileError::at(FileOperation::Create, repository_dir))?;
+    let temporary = temporary_directory(repository_dir)?;
     let git_dir = temporary.path().join("git");
     let files = temporary.path().join("files");
     fs::create_dir(&files).map_err(FileError::at(FileOperation::Create, &files))?;
@@ -151,11 +143,7 @@ fn download(url: &str, commit: &str, repository_dir: &Path, target: &Path) -> Re
     in_repository("fetch", &["--quiet", "--depth", "1", "origin", commit])?;
     in_repository("checkout", &["--quiet", "--force", commit, "--", "."])?;
 
-    match fs::rename(&files, target) {
-        // Another process may have finished the same download first.
-        Err(_) if target.is_dir() => Ok(()),
-        result => Ok(result.map_err(FileError::at(FileOperation::Create, target))?),
-    }
+    Ok(move_into_place(&files, target)?)
 }
 
 fn git<S: AsRef<OsStr>, const N: usize>(
@@ -217,14 +205,6 @@ fn command_error(command: &'static str, url: &str, message: &str) -> GitError {
             message,
         }
     }
-}
-
-fn cache_dir() -> Result<PathBuf, GitError> {
-    env::var_os(CACHE_DIR_ENV)
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".mmmpm").join("cache")))
-        .ok_or(GitError::HomeDirectory)
 }
 
 /// Directory name of a repository: a readable part and a hash that separates equal names.

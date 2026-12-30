@@ -75,6 +75,11 @@ impl Digest {
     pub fn of(bytes: &[u8]) -> Self {
         Self(<Sha256 as sha2::Digest>::digest(bytes).into())
     }
+
+    /// Hexadecimal digits without the prefix, for file names.
+    pub fn hex(&self) -> String {
+        hex::encode(self.0)
+    }
 }
 
 /// Digest of data that arrives in parts
@@ -95,7 +100,7 @@ impl DigestBuilder {
 
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{DIGEST_PREFIX}{}", hex::encode(self.0))
+        write!(f, "{DIGEST_PREFIX}{}", self.hex())
     }
 }
 

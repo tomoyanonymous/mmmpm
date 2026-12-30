@@ -36,7 +36,10 @@ pub enum PlayError {
 /// Install the dependencies, then play `file` or the entry file of the project.
 ///
 /// `mimium_args` are passed to mimium-cli unchanged.
-pub fn handle_play(file: Option<&Path>, mimium_args: &[OsString]) -> Result<ExitStatus, PlayError> {
+pub async fn handle_play(
+    file: Option<&Path>,
+    mimium_args: &[OsString],
+) -> Result<ExitStatus, PlayError> {
     let project_root = find_project_root()?;
     let source = file.map_or_else(
         || read_manifest(&project_root).map(|m| project_root.join(m.entry_path())),
@@ -45,7 +48,7 @@ pub fn handle_play(file: Option<&Path>, mimium_args: &[OsString]) -> Result<Exit
     if !source.is_file() {
         return Err(PlayError::SourceNotFound(source));
     }
-    install_project(&project_root)?;
+    install_project(&project_root, None).await?;
 
     let program = env::var_os(MIMIUM_CLI_ENV).unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into());
     Command::new(&program)

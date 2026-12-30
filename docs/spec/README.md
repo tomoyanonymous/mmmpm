@@ -41,6 +41,14 @@ This document collects API proposals, data formats, signatures, verification rul
 
 This follows [Cargo](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#specifying-dependencies-from-git-repositories), which also records the commit in its lock file. Cargo additionally accepts branches and short hashes.
 
+### Registry dependencies
+- A dependency is a version requirement: `my-synth = "^1.0"`. A project has one version of each package, so all requirements for a name have to agree. The client takes the locked version if it fits, and otherwise the newest one. It tries older versions if the newest ones conflict. Yanked versions are only used if they are locked.
+- A project uses one registry, whose URL is in `mmmpm.lock`: `source = "registry+<url>"`. For the first package, the order is `--registry`, `MMMPM_REGISTRY`, and the default. A policy for several registries is the subject of ADR-0004.
+- The lock file has the digest of each `release` and of the name record that is its `owner`. A locked release is checked only against its digest. For another version, the chain of name records has to contain the locked owner without a later `reset`.
+- The client resolves with the signed dependencies of a release, not with the manifest in its archive.
+- A package is stored in `~/.mmmpm/cache/registry/<release digest>`. If all locked packages are there, no network access is needed.
+- An archive can contain only regular files with valid paths, and at most 512 MiB when unpacked.
+
 ## Label History
 
 A label is not one mutable row. It is a chain of immutable states:
@@ -201,11 +209,11 @@ Commands:
 - `mmmpm init <package-name>`
 - `mmmpm add <package-name> --path <directory>`
 - `mmmpm add <package-name> --git <url> (--tag <tag> | --rev <commit>)`
-- `mmmpm install` (dependencies of the current project)
+- `mmmpm add <package-name> [<version requirement>] [--registry <url>]`
+- `mmmpm install [--registry <url>]` (dependencies of the current project)
 - `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm key new | show | remember | forget`
-- `mmmpm install <work-ref> [--version <req>] [--registry <url>]`
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)
 - `mmmpm label list`
