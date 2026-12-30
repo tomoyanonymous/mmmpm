@@ -174,7 +174,7 @@ mimium = ">=4.1"
 Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet.
 
 ### Native plugins
-A package can contain a plugin for mimium that is written in Rust. This needs a version of mimium that is newer than 4.1.5, with the options `--print-plugin-abi` and `--plugin-dir`.
+A package can contain a plugin for mimium that is written in Rust. This needs mimium 4.2.0 or newer.
 
 A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins`, with one file for each plugin. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a project or package in a local directory, mmmpm does not ask again when the file changes. This lets you rebuild your own plugin, but a plugin that someone else changes in a repository also runs after `git pull`.
 

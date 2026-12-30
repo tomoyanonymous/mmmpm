@@ -4,6 +4,7 @@ author = "mmmpm contributors"
 license = "MIT"
 type = "library"
 entry = "example_gain.mmm"
+mimium = ">=4.2"
 
 # The libraries are in plugins/<target triple>, where Git ignores them.
 [plugin]

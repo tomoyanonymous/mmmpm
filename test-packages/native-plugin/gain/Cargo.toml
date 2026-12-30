@@ -14,9 +14,8 @@ default = ["dynamic-plugin-abi"]
 dynamic-plugin-abi = []
 
 [dependencies]
-# No release has the plugin ABI "1" yet.
-mimium-lang = { git = "https://github.com/mimium-org/mimium-rs", rev = "1908127cb5691ef443e6efd535939a6dfa00ce00" }
-mimium-plugin-macros = { git = "https://github.com/mimium-org/mimium-rs", rev = "1908127cb5691ef443e6efd535939a6dfa00ce00" }
+mimium-lang = "4.2.0"
+mimium-plugin-macros = "4.2.0"
 
 # This is not a member of the workspace of mmmpm.
 [workspace]
