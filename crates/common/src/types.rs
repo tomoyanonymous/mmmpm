@@ -152,6 +152,21 @@ pub struct PackageManifest {
     /// Dependencies by package name
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub dependencies: BTreeMap<String, Dependency>,
+    /// Native plugins, one for each supported system
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub plugins: Vec<PluginFile>,
+}
+
+/// Native plugin declared as `[[plugins]]` in mmmpm.toml
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginFile {
+    /// Rust target triple of the system on which the plugin runs
+    pub target: String,
+    /// Identifier of the plugin ABI, as printed by `mimium-cli --print-plugin-abi`
+    pub abi: String,
+    /// Shared library, relative to the manifest, with `/` as separator
+    pub file: String,
 }
 
 impl Default for PackageManifest {
@@ -169,6 +184,7 @@ impl Default for PackageManifest {
             mimium_req: None,
             assets: Vec::new(),
             dependencies: BTreeMap::new(),
+            plugins: Vec::new(),
         }
     }
 }

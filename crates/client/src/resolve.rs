@@ -5,6 +5,8 @@
 
 use crate::fetch::{fetch, FetchError, FetchedPackage};
 use crate::git::{checkout, resolve_tag, validate_url, GitError};
+use crate::mimium::Mimium;
+use crate::plugin::{local_plugin, PluginError};
 use crate::project::{read_lock, read_manifest, relative_path, ProjectError};
 use crate::registry::{Registry, RegistryError};
 use crate::solve::Requirement;
@@ -35,6 +37,8 @@ pub enum ResolveError {
     Registry(#[from] RegistryError),
     #[error(transparent)]
     Fetch(#[from] Box<FetchError>),
+    #[error("Failed to select a native plugin of '{name}'")]
+    Plugin { name: String, source: PluginError },
     #[error("'{name}' required by '{required_by}' has the same name as this project")]
     SameNameAsProject { name: String, required_by: String },
     #[error("Conflicting sources for '{name}': {known} and {found} (required by '{required_by}')")]
@@ -144,6 +148,8 @@ pub struct ResolvedPackage {
     pub source: PackageSource,
     /// Names in the lock file of other git sources that select the same commit
     pub other_sources: BTreeSet<String>,
+    /// Canonical path of the native plugin for this system, if the package has plugins
+    pub plugin: Option<PathBuf>,
 }
 
 impl ResolvedPackage {
@@ -230,17 +236,45 @@ pub async fn resolve(
         root: project_root.to_path_buf(),
         source: PackageSource::Path(project_root.to_path_buf()),
         other_sources: BTreeSet::new(),
+        plugin: None,
     };
+    let mimium = Mimium::select();
     let lock = read_lock(project_root)?;
     let found = resolve_dependencies(Found::default(), &manifest.name, &project, &lock)?;
+    let found = Found {
+        packages: with_local_plugins(found.packages, &mimium)?,
+        ..found
+    };
     let resolution = if found.requirements.is_empty() {
         found.packages
     } else {
         let registry = Registry::for_project(registry, &lock)?;
-        resolve_registry_packages(found, &manifest.name, &registry, &lock).await?
+        resolve_registry_packages(found, &manifest.name, &registry, &lock, &mimium).await?
     };
     check_module_names(&resolution)?;
     Ok(resolution)
+}
+
+/// Select the plugins of packages in directories, whose manifests list them.
+fn with_local_plugins(packages: Resolution, mimium: &Mimium) -> Result<Resolution, ResolveError> {
+    packages
+        .into_iter()
+        .map(|(name, package)| {
+            let manifest = &package.manifest;
+            let plugin = local_plugin(
+                &package.root,
+                &name,
+                &manifest.version,
+                &manifest.plugins,
+                mimium,
+            )
+            .map_err(|source| ResolveError::Plugin {
+                name: name.clone(),
+                source,
+            })?;
+            Ok((name, ResolvedPackage { plugin, ..package }))
+        })
+        .collect()
 }
 
 /// Add the packages from the registry, which can only depend on packages in the same registry.
@@ -249,6 +283,7 @@ async fn resolve_registry_packages(
     project_name: &str,
     registry: &Registry,
     lock: &PackageLock,
+    mimium: &Mimium,
 ) -> Result<Resolution, ResolveError> {
     let reserved = found
         .packages
@@ -256,7 +291,7 @@ async fn resolve_registry_packages(
         .map(|(name, package)| (module_name(name), package.location()))
         .chain([(module_name(project_name), "this project".to_string())])
         .collect();
-    let fetched = fetch(registry, lock, &found.requirements, reserved)
+    let fetched = fetch(registry, lock, &found.requirements, reserved, mimium)
         .await
         .map_err(Box::new)?;
     let fetched = fetched
@@ -277,6 +312,7 @@ fn from_registry(package: FetchedPackage, registry: &Registry) -> ResolvedPackag
             },
         }),
         other_sources: BTreeSet::new(),
+        plugin: package.plugin,
     }
 }
 
@@ -401,6 +437,7 @@ fn load_dependency(
         root,
         source,
         other_sources: BTreeSet::new(),
+        plugin: None,
     })
 }
 

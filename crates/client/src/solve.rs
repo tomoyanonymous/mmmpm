@@ -6,6 +6,7 @@
 //! It works only on data that is already loaded. If something is missing, it says what, and the
 //! caller loads that and starts again.
 
+use crate::plugin::UnsupportedSystem;
 use mmmpm_common::module_name;
 use mmmpm_common::release::ReleaseDependency;
 use semver::{Version, VersionReq};
@@ -36,6 +37,8 @@ pub struct Index {
     pub versions: BTreeMap<String, Vec<Version>>,
     /// Dependencies of the versions that were considered so far
     pub dependencies: BTreeMap<(String, Version), Vec<ReleaseDependency>>,
+    /// Considered versions whose native plugins do not run on this system
+    pub unsupported: BTreeMap<(String, Version), Box<UnsupportedSystem>>,
 }
 
 /// Selected versions by package name
@@ -74,6 +77,8 @@ pub enum Conflict {
         known: String,
         required_by: String,
     },
+    #[error(transparent)]
+    System(Box<UnsupportedSystem>),
     #[error("Found no matching versions after {MAX_ATTEMPTS} attempts. Use narrower version requirements")]
     TooManyAttempts,
 }
@@ -133,9 +138,14 @@ fn search(
         if attempts.get() > MAX_ATTEMPTS {
             return Err(Unsolved::Conflict(Conflict::TooManyAttempts));
         }
+        let key = (next.name.clone(), version.clone());
+        if let Some(unsupported) = index.unsupported.get(&key) {
+            let conflict = Conflict::System(unsupported.clone());
+            return Err(Unsolved::Conflict(conflict));
+        }
         let dependencies = index
             .dependencies
-            .get(&(next.name.clone(), version.clone()))
+            .get(&key)
             .ok_or_else(|| Unsolved::MissingRelease(next.name.clone(), version.clone()))?;
         let pending: Vec<Requirement> = rest
             .iter()
@@ -225,6 +235,7 @@ fn no_candidate(versions: &[Version], next: &Requirement, rest: &[Requirement]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::PluginSystem;
 
     fn requirement(name: &str, version_req: &str) -> Requirement {
         Requirement {
@@ -319,6 +330,30 @@ mod tests {
         assert!(matches!(
             solve(&index, &[requirement("my-synth", "^2")]),
             Err(Unsolved::Conflict(Conflict::OtherSource { known, .. })) if known == "../reverb"
+        ));
+    }
+
+    #[test]
+    fn older_version_supports_this_system() {
+        let mut index = index(&[("a", "1.1.0", &[]), ("a", "1.0.0", &[])]);
+        let unsupported = UnsupportedSystem {
+            name: "a".to_string(),
+            version: Version::new(1, 1, 0),
+            host: PluginSystem {
+                target: "x86_64-unknown-linux-gnu".to_string(),
+                abi: "1".to_string(),
+            },
+            supported: Vec::new(),
+        };
+        index.unsupported.insert(
+            ("a".to_string(), Version::new(1, 1, 0)),
+            Box::new(unsupported),
+        );
+        let select = |version_req| solve(&index, &[requirement("a", version_req)]);
+        assert_eq!(versions(select("^1")), ["a 1.0.0"]);
+        assert!(matches!(
+            select("^1.1"),
+            Err(Unsolved::Conflict(Conflict::System(_)))
         ));
     }
 

@@ -3,6 +3,7 @@
 use crate::archive::{ArchiveError, PackageFile, PackageFiles};
 use crate::error::{FileError, FileOperation};
 use crate::key::{author_public_key, author_signing_key, KeyError};
+use crate::plugin::{check_plugin, plugin_path, PluginError};
 use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
@@ -15,13 +16,15 @@ use mmmpm_common::release::{
     Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseError, ReleaseMetadata,
     ReleaseVersion,
 };
-use mmmpm_common::{validate_package_name, Dependency, PackageManifest, PackageNameError};
+use mmmpm_common::{
+    validate_package_name, Dependency, PackageManifest, PackageNameError, PluginFile,
+};
 use semver::Version;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Failure to publish a package
@@ -37,6 +40,8 @@ pub enum PublishError {
     UnregisteredDependency { name: String, registry: String },
     #[error("The entry file '{0}' is not among the published files. It has to exist, and must not be hidden, ignored by git, or an asset")]
     EntryMissing(String),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
     #[error(transparent)]
     Archive(#[from] ArchiveError),
     #[error(transparent)]
@@ -75,7 +80,8 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let dependencies = registry_dependencies(&manifest)?;
     let registry = Registry::select(registry)?;
 
-    let files = PackageFiles::collect(&root, &manifest.assets)?;
+    let plugin_paths: Vec<&str> = manifest.plugins.iter().map(|p| p.file.as_str()).collect();
+    let files = PackageFiles::collect(&root, &manifest.assets)?.without(&plugin_paths);
     check_required_files(&manifest, &files)?;
     let archive = files.pack()?;
     let package = artifact(ArtifactKind::Package, archive.path(), None)?;
@@ -84,10 +90,20 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         .iter()
         .map(|file| artifact(ArtifactKind::Asset, &file.source, Some(file)))
         .collect::<Result<Vec<_>, _>>()?;
+    let plugins = manifest
+        .plugins
+        .iter()
+        .map(|plugin| plugin_artifact(&root, plugin))
+        .collect::<Result<Vec<_>, _>>()?;
     print_summary(&manifest, &files, &package, &assets);
+    print_plugins(&manifest.plugins, &plugins);
     let sources = std::iter::once(archive.path())
-        .chain(files.assets.iter().map(|file| file.source.as_path()));
-    let artifacts: Vec<Artifact> = std::iter::once(package).chain(assets).collect();
+        .chain(files.assets.iter().map(|file| file.source.as_path()))
+        .chain(plugins.iter().map(|(_, source)| source.as_path()));
+    let artifacts: Vec<Artifact> = std::iter::once(package)
+        .chain(assets)
+        .chain(plugins.iter().map(|(artifact, _)| artifact.clone()))
+        .collect();
     let uploads = uploads(&artifacts, sources);
     let draft = Release {
         schema_version: ReleaseVersion::V1,
@@ -285,6 +301,23 @@ fn artifact(
     })
 }
 
+/// Checked native plugin, with its place on this computer
+fn plugin_artifact(root: &Path, plugin: &PluginFile) -> Result<(Artifact, PathBuf), PublishError> {
+    let source = plugin_path(root, plugin)?;
+    check_plugin(&source, &plugin.target)?;
+    let (digest, size) = digest_of_file(&source)?;
+    let artifact = Artifact {
+        kind: ArtifactKind::Plugin,
+        digest,
+        size,
+        media_type: "application/octet-stream".to_string(),
+        path: None,
+        target: Some(plugin.target.clone()),
+        abi: Some(plugin.abi.clone()),
+    };
+    Ok((artifact, source))
+}
+
 fn digest_of_file(path: &Path) -> Result<(Digest, u64), FileError> {
     let read = || {
         let mut file = File::open(path)?;
@@ -356,6 +389,18 @@ fn print_summary(
     }
     if manifest.author_email.is_some() {
         println!("Note: 'author_email' in {MANIFEST_FILE} will be public");
+    }
+}
+
+fn print_plugins(files: &[PluginFile], plugins: &[(Artifact, PathBuf)]) {
+    if !plugins.is_empty() {
+        println!("Native plugins:");
+        files.iter().zip(plugins).for_each(|(file, (artifact, _))| {
+            println!(
+                "  {} for {} with the plugin ABI '{}' ({} bytes)",
+                file.file, file.target, file.abi, artifact.size
+            )
+        });
     }
 }
 

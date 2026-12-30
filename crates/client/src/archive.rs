@@ -107,6 +107,20 @@ impl PackageFiles {
         Ok(Self { archive, assets })
     }
 
+    /// Leave out files that are published in another way.
+    pub fn without(self, paths: &[&str]) -> Self {
+        let keep = |files: Vec<PackageFile>| {
+            files
+                .into_iter()
+                .filter(|file| !paths.contains(&file.path.as_str()))
+                .collect()
+        };
+        Self {
+            archive: keep(self.archive),
+            assets: keep(self.assets),
+        }
+    }
+
     /// Pack the archive into a temporary file.
     ///
     /// Equal files give equal archives, because times and owners are left out.

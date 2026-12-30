@@ -72,17 +72,26 @@ enum Commands {
         /// Registry URL, for a project that does not use a registry yet
         #[arg(short, long, conflicts_with_all = ["path", "git"])]
         registry: Option<String>,
+        /// Allow the native plugins of the packages, which run with all your rights
+        #[arg(long)]
+        allow_plugins: bool,
     },
     /// Install the dependencies of the current project
     Install {
         /// Registry URL, for a project that does not use a registry yet
         #[arg(short, long)]
         registry: Option<String>,
+        /// Allow the native plugins of the packages, which run with all your rights
+        #[arg(long)]
+        allow_plugins: bool,
     },
     /// Install the dependencies and play the current project with mimium
     Play {
         /// File to play instead of the entry file of the project
         file: Option<PathBuf>,
+        /// Allow the native plugins of the packages, which run with all your rights
+        #[arg(long)]
+        allow_plugins: bool,
         /// Arguments passed to mimium-cli
         #[arg(last = true)]
         mimium_args: Vec<OsString>,
@@ -181,8 +190,9 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             tag,
             rev,
             registry,
+            allow_plugins,
         } => match (path, git) {
-            (Some(path), _) => handle_add_path(&package_name, &path).await?,
+            (Some(path), _) => handle_add_path(&package_name, &path, allow_plugins).await?,
             (None, Some(git)) => {
                 let dependency = GitDependency {
                     git,
@@ -191,15 +201,28 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
                     version: None,
                 };
                 let reference = dependency.reference()?;
-                handle_add_git(&package_name, &dependency.git, &reference).await?
+                handle_add_git(&package_name, &dependency.git, &reference, allow_plugins).await?
             }
             (None, None) => {
-                handle_add(&package_name, semver.as_deref(), registry.as_deref()).await?
+                handle_add(
+                    &package_name,
+                    semver.as_deref(),
+                    registry.as_deref(),
+                    allow_plugins,
+                )
+                .await?
             }
         },
-        Commands::Install { registry } => handle_install(registry.as_deref()).await?,
-        Commands::Play { file, mimium_args } => {
-            let status = handle_play(file.as_deref(), &mimium_args).await?;
+        Commands::Install {
+            registry,
+            allow_plugins,
+        } => handle_install(registry.as_deref(), allow_plugins).await?,
+        Commands::Play {
+            file,
+            allow_plugins,
+            mimium_args,
+        } => {
+            let status = handle_play(file.as_deref(), &mimium_args, allow_plugins).await?;
             let code = status.code().and_then(|code| u8::try_from(code).ok());
             return Ok(code.map_or(ExitCode::FAILURE, ExitCode::from));
         }

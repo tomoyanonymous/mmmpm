@@ -35,6 +35,7 @@ This generates a `mmmpm.toml` manifest file with:
 - **mimium**: Versions of mimium that the package needs (optional)
 - **assets**: Large files that are published beside the package (optional, see [Publish a package](#publish-a-package))
 - **dependencies**: Package dependencies
+- **plugins**: Native plugins (optional, see [Native plugins](#native-plugins))
 
 Example generated `mmmpm.toml`:
 ```toml
@@ -84,7 +85,7 @@ mmmpm add my-delay "^1.0"
 
 There is no public registry yet. `--registry <url>` or `MMMPM_REGISTRY` selects one when a project installs its first package from a registry. After that, the project always uses the registry in its `mmmpm.lock`.
 
-mmmpm verifies that the owner of the name signed the release, and that all files are the signed ones. It cannot install packages with native plugins yet.
+mmmpm verifies that the owner of the name signed the release, and that all files are the signed ones.
 
 ### Install the dependencies
 ```bash
@@ -170,7 +171,34 @@ assets = ["samples", "cover.png"]
 mimium = ">=4.1"
 ```
 
-Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet, and packages with native plugins cannot be published yet.
+Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet.
+
+### Native plugins
+A package can contain plugins for mimium that are written in Rust. This needs a version of mimium that is newer than 4.1.5, with the options `--print-plugin-abi` and `--plugin`.
+
+A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins.json`. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a package in a local directory, mmmpm does not ask again when you build the plugin again.
+
+mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error.
+
+To provide plugins, build a shared library for each system, on any computer or CI service, and list the files at the end of `mmmpm.toml`:
+
+```toml
+[[plugins]]
+target = "aarch64-apple-darwin"
+abi = "1"
+file = "plugins/libmy_synth.dylib"
+
+[[plugins]]
+target = "x86_64-unknown-linux-gnu"
+abi = "1"
+file = "plugins/libmy_synth.so"
+```
+
+- `target` is the target triple of Rust, which `rustc -vV` prints as `host`.
+- `abi` is what `mimium-cli --print-plugin-abi` prints for the version of mimium with which you built the plugin. mmmpm cannot check it.
+- `file` is inside of the package. Git can ignore it.
+
+`mmmpm publish` sends these files beside the archive. A published version cannot get more plugins later. `mmmpm play` also loads the plugin of the current project itself.
 
 ## Contributing
 

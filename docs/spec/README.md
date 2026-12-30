@@ -47,6 +47,8 @@ This follows [Cargo](https://doc.rust-lang.org/cargo/reference/specifying-depend
 - The lock file has the digest of each `release` and of the name record that is its `owner`. A locked release is checked only against its digest. For another version, the chain of name records has to contain the locked owner without a later `reset`.
 - The client resolves with the signed dependencies of a release, not with the manifest in its archive.
 - A package is stored in `~/.mmmpm/cache/registry/<release digest>`. If all locked packages are there, no network access is needed.
+- If a release has plugins, one has to match the target triple for which mmmpm was built, and the ABI that `mimium-cli --print-plugin-abi` prints. Other versions are not selected. If the locked release has no such plugin, the client stops.
+- A plugin is stored in `~/.mmmpm/cache/plugins/<digest>.<extension>`, and passed to mimium with `--plugin`.
 - An archive can contain only regular files with valid paths, and at most 512 MiB when unpacked.
 
 ## Label History
@@ -214,6 +216,7 @@ Commands:
 - `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm key new | show | remember | forget`
+- `add`, `install` and `play` accept `--allow-plugins`, which allows native plugins without a question
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)
 - `mmmpm label list`

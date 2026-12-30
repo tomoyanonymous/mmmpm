@@ -1,7 +1,8 @@
 //! Adding dependencies to a project
 
 use crate::error::{FileError, FileOperation};
-use crate::install::{install_resolution, InstallError};
+use crate::install::{allow_plugins_of, install_resolution, InstallError};
+use crate::plugin::PluginError;
 use crate::project::{find_project_root, read_lock, relative_path, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError};
 use crate::resolve::{resolve, ResolveError};
@@ -40,6 +41,8 @@ pub enum AddError {
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error(transparent)]
     Install(#[from] InstallError),
 }
 
@@ -59,6 +62,7 @@ pub async fn handle_add(
     package_name: &str,
     requirement: Option<&str>,
     registry: Option<&str>,
+    allow_plugins: bool,
 ) -> Result<(), AddError> {
     validate_package_name(package_name)?;
     let project_root = find_project_root()?;
@@ -76,7 +80,14 @@ pub async fn handle_add(
         }
     };
     let dependency = Value::from(requirement.to_string());
-    add_dependency(&project_root, package_name, dependency, registry).await
+    add_dependency(
+        &project_root,
+        package_name,
+        dependency,
+        registry,
+        allow_plugins,
+    )
+    .await
 }
 
 /// Requirement for a version and its compatible successors, such as `^1.2.3`
@@ -93,7 +104,11 @@ fn compatible_with(version: &Version) -> VersionReq {
 }
 
 /// Handle the add command for a package in a local directory
-pub async fn handle_add_path(package_name: &str, path: &Path) -> Result<(), AddError> {
+pub async fn handle_add_path(
+    package_name: &str,
+    path: &Path,
+    allow_plugins: bool,
+) -> Result<(), AddError> {
     let project_root = find_project_root()?;
     let package_root = path
         .canonicalize()
@@ -103,7 +118,7 @@ pub async fn handle_add_path(package_name: &str, path: &Path) -> Result<(), AddE
         })?;
     let path = relative_path(&project_root, &package_root);
     let dependency = inline_table(&[("path", &path)]);
-    add_dependency(&project_root, package_name, dependency, None).await
+    add_dependency(&project_root, package_name, dependency, None, allow_plugins).await
 }
 
 /// Handle the add command for a package in a git repository
@@ -111,13 +126,21 @@ pub async fn handle_add_git(
     package_name: &str,
     url: &str,
     reference: &GitReference,
+    allow_plugins: bool,
 ) -> Result<(), AddError> {
     let (key, name) = match reference {
         GitReference::Tag(tag) => ("tag", tag),
         GitReference::Rev(rev) => ("rev", rev),
     };
     let dependency = inline_table(&[("git", url), (key, name)]);
-    add_dependency(&find_project_root()?, package_name, dependency, None).await
+    add_dependency(
+        &find_project_root()?,
+        package_name,
+        dependency,
+        None,
+        allow_plugins,
+    )
+    .await
 }
 
 fn inline_table(fields: &[(&str, &str)]) -> Value {
@@ -129,6 +152,7 @@ async fn add_dependency(
     package_name: &str,
     dependency: Value,
     registry: Option<&str>,
+    allow_plugins: bool,
 ) -> Result<(), AddError> {
     let manifest_path = project_root.join(MANIFEST_FILE);
     let current = fs::read_to_string(&manifest_path)
@@ -138,6 +162,7 @@ async fn add_dependency(
     // Resolve before writing, so that a failure leaves the manifest as it was.
     let manifest = toml::from_str(&updated).map_err(AddError::ParseUpdatedManifest)?;
     let resolution = resolve(project_root, &manifest, registry).await?;
+    allow_plugins_of(&resolution, allow_plugins)?;
     fs::write(&manifest_path, updated)
         .map_err(FileError::at(FileOperation::Write, &manifest_path))?;
     install_resolution(project_root, &resolution)?;
