@@ -176,7 +176,7 @@ Both lines have to be above `[dependencies]`. mmmpm does not check the version o
 ### Native plugins
 A package can contain a plugin for mimium that is written in Rust. This needs a version of mimium that is newer than 4.1.5, with the options `--print-plugin-abi` and `--plugin-dir`.
 
-A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins.json`. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a package in a local directory, mmmpm does not ask again when you build the plugin again.
+A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins`, with one file for each plugin. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a project or package in a local directory, mmmpm does not ask again when the file changes. This lets you rebuild your own plugin, but a plugin that someone else changes in a repository also runs after `git pull`.
 
 mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error.
 
@@ -191,7 +191,7 @@ dir = "target/{target}/release"
 
 - `name` is the name of the library in Rust. mmmpm derives the file name for each system: `libmy_synth_plugin.so`, `libmy_synth_plugin.dylib`, or `my_synth_plugin.dll`.
 - `abi` is what `mimium-cli --print-plugin-abi` prints for the version of mimium with which you built the plugin. mmmpm cannot check it.
-- `dir` is the directory of the library inside of the package, where `{target}` stands for the target triple of each system, such as `aarch64-apple-darwin`. Without it, mmmpm uses `plugins/{target}`. The example is where `cargo build --release --target <triple>` puts the library. Git can ignore the directory.
+- `dir` is the directory of the library inside of the package, where `{target}` stands for the target triple of each system, such as `aarch64-apple-darwin`. Without it, mmmpm uses `plugins/{target}`. The example is where `cargo build --release --target <triple>` puts the library. On macOS, build one file for each architecture instead of a universal library. Git can ignore the directory if you publish the package in a registry. A package that others add with `--git` needs the libraries in the repository.
 
 Build the library for each system, on any computer or CI service, and put the files into these directories. mmmpm publishes every one that it finds. `mmmpm publish --dry-run` lists them, and the systems that are missing.
 

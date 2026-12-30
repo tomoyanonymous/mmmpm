@@ -9,7 +9,7 @@ use common::{
     build_plugin, declare_plugin, fake_mimium, mmmpm, package, plugin_file, stderr_of_failure,
     write,
 };
-use mmmpm_client::plugin::HOST_TARGET;
+use mmmpm_client::plugin::{HOST_TARGET, PLUGIN_FUNCTIONS};
 use std::env::consts::DLL_EXTENSION;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ fn plugins_of_the_project_and_its_packages_are_played() {
 
     // The answer is remembered, but not for another plugin.
     let source = format!("{}/app/app.mmm", workspace.display());
-    let synth = ("libmimium_synth".to_string(), synth_file);
+    let synth = ("libmimium_pkg0_synth".to_string(), synth_file);
     let played = stdout(run(&workspace, "app", &["play", "--", "--no-gui"]));
     assert!(
         played.ends_with(&format!(" --no-gui {source}\n")),
@@ -90,8 +90,8 @@ fn plugins_of_the_project_and_its_packages_are_played() {
     let error = stderr_of_failure(run(&workspace, "app", &["play"]));
     assert!(error.contains("app 0.1.0 (this project)"), "{error}");
     let played = stdout(run(&workspace, "app", &["play", "--allow-plugins"]));
-    let app = ("libmimium_app".to_string(), app_file);
-    assert_eq!(played_plugins(&played), [app, synth]);
+    let app = ("libmimium_pkg1_app".to_string(), app_file);
+    assert_eq!(played_plugins(&played), [synth, app]);
 }
 
 #[test]
@@ -114,8 +114,55 @@ fn unusable_plugins_are_explained() {
         error()
     );
     // Older versions of mimium do not know the option.
-    write(workspace.join("mimium"), "#!/bin/sh\nexit 2\n");
-    assert!(error().contains("newer version"), "{}", error());
+    write(
+        workspace.join("mimium"),
+        "#!/bin/sh\necho unknown option >&2\nexit 2\n",
+    );
+    let message = error();
+    assert!(message.contains("newer than 4.1.5"), "{message}");
+    assert!(message.contains("unknown option"), "{message}");
+}
+
+#[test]
+fn names_cannot_forge_the_question() {
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path();
+    fake_mimium(&workspace.join("mimium"), "1");
+    // The name of the directory erases the line in a terminal.
+    package(workspace, "synth", "synth", "");
+    write(plugin_file(&workspace.join("synth")), "");
+    declare_plugin(&workspace.join("synth"), "1");
+    fs::rename(workspace.join("synth"), workspace.join("synth\u{1b}[2K")).unwrap();
+    let dependency = "synth = { path = \"../synth\\u001b[2K\" }\n";
+    package(workspace, "app", "app", dependency);
+    let error = stderr_of_failure(run(workspace, "app", &["install"]));
+    assert!(error.contains(r"synth\u{1b}[2K"), "{error:?}");
+    assert!(!error.contains('\u{1b}'), "{error:?}");
+
+    // The project itself is checked as well.
+    package(workspace, "bad", "../bad", "");
+    write(plugin_file(&workspace.join("bad")), "");
+    declare_plugin(&workspace.join("bad"), "1");
+    let error = stderr_of_failure(run(workspace, "bad", &["play", "--allow-plugins"]));
+    assert!(error.contains("must contain only"), "{error}");
+}
+
+#[test]
+fn package_cannot_share_the_module_name_of_the_project() {
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path();
+    package(
+        workspace,
+        "app",
+        "my-app",
+        "my_app = { path = \"../other\" }\n",
+    );
+    package(workspace, "other", "my_app", "");
+    let error = stderr_of_failure(run(workspace, "app", &["install"]));
+    assert!(
+        error.contains("both use the module name 'my_app'"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -129,11 +176,11 @@ fn only_usable_plugins_are_published() {
     let error = stderr_of_failure(publish());
     assert!(error.contains("Build it for this system"), "{error}");
 
-    build_plugin(&plugin_file(&synth), "other_function");
+    build_plugin(&plugin_file(&synth), &["other_function"]);
     let error = stderr_of_failure(publish());
     assert!(error.contains("does not export"), "{error}");
 
-    build_plugin(&plugin_file(&synth), "mimium_plugin_abi");
+    build_plugin(&plugin_file(&synth), &PLUGIN_FUNCTIONS);
     let text = stdout(publish());
     let (archive, plugins) = text.split_once("Native plugins").unwrap();
     assert!(plugins.contains(&format!("  {HOST_TARGET} (")), "{text}");
@@ -161,7 +208,7 @@ mod with_registry {
         let _ = fs::remove_dir_all(&synth);
         package(registry.root(), "synth", "my-synth", "");
         set_version(registry.root(), "synth", version);
-        build_plugin(&plugin_file(&synth), "mimium_plugin_abi");
+        build_plugin(&plugin_file(&synth), &PLUGIN_FUNCTIONS);
         declare_plugin(&synth, abi);
         run(registry, "synth", &["publish"]);
     }
@@ -221,7 +268,7 @@ mod with_registry {
         let [(name, plugin)] = plugins.as_slice() else {
             panic!("{plugins:?}");
         };
-        assert_eq!(name, "libmimium_my_synth");
+        assert_eq!(name, "libmimium_pkg0_my_synth");
         assert_eq!(
             fs::read(plugin).unwrap(),
             fs::read(plugin_file(&registry.root().join("synth"))).unwrap()

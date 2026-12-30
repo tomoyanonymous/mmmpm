@@ -19,8 +19,13 @@ pub enum MimiumError {
     NotFound { program: String },
     #[error("Failed to run {program}")]
     Run { program: String, source: io::Error },
-    #[error("{program} does not tell which native plugins it can load. Packages with native plugins need a newer version of mimium")]
-    NoPluginAbi { program: String },
+    #[error("'{program} --print-plugin-abi' did not print one identifier ({status}). Packages with native plugins need a version of mimium that is newer than 4.1.5. {stderr}")]
+    NoPluginAbi {
+        program: String,
+        status: ExitStatus,
+        /// What the program reported
+        stderr: String,
+    },
 }
 
 /// Executable that plays projects
@@ -54,6 +59,8 @@ impl Mimium {
             .filter(|abi| output.status.success() && !abi.is_empty() && abi.lines().count() == 1)
             .ok_or_else(|| MimiumError::NoPluginAbi {
                 program: self.name(),
+                status: output.status,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             })?;
         Ok(self.plugin_abi.get_or_init(|| abi))
     }

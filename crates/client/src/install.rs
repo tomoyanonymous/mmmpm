@@ -3,7 +3,7 @@
 use crate::error::{FileError, FileOperation};
 use crate::plugin::{require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, LOCK_FILE, PACKAGES_DIR};
-use crate::resolve::{resolve, Resolution, ResolveError, ResolvedPackage};
+use crate::resolve::{resolve, PackageSource, Resolution, ResolveError, ResolvedPackage};
 use mmmpm_common::{module_name, PackageLock, LOCK_FORMAT_VERSION};
 use std::fs;
 use std::io;
@@ -61,6 +61,7 @@ pub fn allow_plugins_of(resolution: &Resolution, allow: bool) -> Result<(), Plug
                     package.location()
                 ),
                 file: file.clone(),
+                can_change: matches!(package.source, PackageSource::Path(_)),
             })
         })
         .collect();

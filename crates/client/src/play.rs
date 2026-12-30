@@ -96,6 +96,7 @@ fn own_plugin(
     Ok(file.map(|file| UsedPlugin {
         package: format!("{} {} (this project)", manifest.name, manifest.version),
         file,
+        can_change: true,
     }))
 }
 

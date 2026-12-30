@@ -48,7 +48,7 @@ This follows [Cargo](https://doc.rust-lang.org/cargo/reference/specifying-depend
 - The client resolves with the signed dependencies of a release, not with the manifest in its archive.
 - A package is stored in `~/.mmmpm/cache/registry/<release digest>`. If all locked packages are there, no network access is needed.
 - If a release has plugins, one has to match the target triple for which mmmpm was built, and the ABI that `mimium-cli --print-plugin-abi` prints. Other versions are not selected. If the locked release has no such plugin, the client stops.
-- A plugin is stored in `~/.mmmpm/cache/plugins/<digest>.<extension>`. `mmmpm play` creates a directory with links to the plugins of the project, named `libmimium_<module name>`, in `~/.mmmpm/cache/plugin-sets`, and passes it to mimium with `--plugin-dir`.
+- A plugin is stored in `~/.mmmpm/cache/plugins/<digest>.<extension>`. `mmmpm play` creates a directory with links to the plugins of the project, named `libmimium_pkg<number>_<module name>`, in `~/.mmmpm/cache/plugin-sets`, and passes it to mimium with `--plugin-dir`.
 - An archive can contain only regular files with valid paths, and at most 512 MiB when unpacked.
 
 ## Label History

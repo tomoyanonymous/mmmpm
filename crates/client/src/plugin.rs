@@ -8,14 +8,15 @@ use crate::cache::{cache_dir, move_into_place, temporary_directory, CacheError};
 use crate::error::{FileError, FileOperation};
 use crate::install::symlink_file;
 use crate::mimium::{Mimium, MimiumError};
-use crate::prompt::{can_ask, confirm};
+use crate::prompt::{can_ask, confirm, printable};
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::path::{validate_package_path, PackagePathError};
-use mmmpm_common::{module_name, PluginConfig, TARGET_PLACEHOLDER};
+use mmmpm_common::{
+    module_name, validate_package_name, PackageNameError, PluginConfig, TARGET_PLACEHOLDER,
+};
 use object::read::NameOrOrdinal;
-use object::{Architecture, BinaryFormat, Object, ObjectKind};
+use object::{Architecture, BinaryFormat, FileKind, Object, ObjectKind};
 use semver::Version;
-use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -25,8 +26,14 @@ use thiserror::Error;
 /// System for which mmmpm was built, which is the one of the plugins to install
 pub const HOST_TARGET: &str = env!("MMMPM_TARGET");
 
-/// Function that every plugin of mimium with an ABI identifier exports
-const ABI_FUNCTION: &str = "mimium_plugin_abi";
+/// Functions that mimium needs in every plugin
+pub const PLUGIN_FUNCTIONS: [&str; 5] = [
+    "mimium_plugin_abi",
+    "mimium_plugin_metadata",
+    "mimium_plugin_create",
+    "mimium_plugin_destroy",
+    "mimium_plugin_free_buffer",
+];
 
 /// Systems for which plugins can be published, with the format of their shared libraries
 const TARGETS: [(&str, BinaryFormat, Architecture); 8] = [
@@ -118,10 +125,16 @@ pub enum PluginError {
     Path(#[from] PackagePathError),
     #[error("The name '{0}' of the native plugin can only contain letters, numbers, hyphens and underscores")]
     Name(String),
+    #[error(transparent)]
+    PackageName(#[from] PackageNameError),
+    #[error("The ABI {0:?} of the native plugin is not valid. Use the text that 'mimium-cli --print-plugin-abi' prints")]
+    Abi(String),
     #[error("The directory '{0}' of the native plugin has to contain '{TARGET_PLACEHOLDER}', which stands for the target triple of each system")]
     NoPlaceholder(String),
     #[error("The native plugin {} does not exist. Build it for this system first", .0.display())]
     Missing(PathBuf),
+    #[error("The git repository of the package does not contain its native plugin {}. The author has to commit it, or publish the package in a registry", .0.display())]
+    NotCommitted(PathBuf),
     #[error("The native plugin {} is outside of its package", .0.display())]
     Outside(PathBuf),
     #[error("mmmpm does not know the target '{found}' of a native plugin. It knows: {}", known_targets().collect::<Vec<_>>().join(", "))]
@@ -133,8 +146,13 @@ pub enum PluginError {
     },
     #[error("{} is not a shared library for {target}", .path.display())]
     OtherTarget { path: PathBuf, target: String },
-    #[error("{} does not export '{ABI_FUNCTION}'. Build it as a plugin with a version of mimium that supports 'mimium-cli --print-plugin-abi'", .0.display())]
-    NoAbiFunction(PathBuf),
+    #[error("{} contains libraries for several architectures. Build one file for each target, for example with 'lipo -thin'", .0.display())]
+    Universal(PathBuf),
+    #[error("{} does not export '{function}'. Build it as a plugin with a version of mimium that supports 'mimium-cli --print-plugin-abi'", .path.display())]
+    MissingFunction {
+        path: PathBuf,
+        function: &'static str,
+    },
     #[error("Native plugins run with all your rights, so mmmpm uses them only if you allow it. Without a terminal, use --allow-plugins. Not allowed yet: {0}")]
     NotAllowed(String),
     #[error("Failed to ask for permission")]
@@ -145,11 +163,6 @@ pub enum PluginError {
     Cache(#[from] CacheError),
     #[error(transparent)]
     File(#[from] FileError),
-    #[error("Failed to parse {}", .path.display())]
-    ParseAllowed {
-        path: PathBuf,
-        source: serde_json::Error,
-    },
 }
 
 /// Find the plugin for `host` among those of a package.
@@ -176,6 +189,9 @@ pub fn select<T>(
 }
 
 /// Plugin for this system of a package in a local directory, if the package has one
+///
+/// `name` can come from a project that was not checked yet. It is shown in a question later, and
+/// becomes part of a file name.
 pub fn local_plugin(
     root: &Path,
     name: &str,
@@ -186,6 +202,7 @@ pub fn local_plugin(
     let Some(config) = config else {
         return Ok(None);
     };
+    validate_package_name(name)?;
     let host = PluginSystem::host(mimium)?;
     let built = PluginSystem {
         target: host.target.clone(),
@@ -244,6 +261,9 @@ pub fn library_path(config: &PluginConfig, target: &str) -> Result<String, Plugi
     let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
     if config.name.is_empty() || !config.name.chars().all(is_name) {
         return Err(PluginError::Name(config.name.clone()));
+    }
+    if config.abi.is_empty() || !config.abi.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(PluginError::Abi(config.abi.clone()));
     }
     if !config.dir.contains(TARGET_PLACEHOLDER) {
         return Err(PluginError::NoPlaceholder(config.dir.clone()));
@@ -329,6 +349,12 @@ pub fn check_plugin(path: &Path, target: &str) -> Result<(), PluginError> {
         path: path.to_path_buf(),
         source,
     };
+    if matches!(
+        FileKind::parse(content.as_slice()).map_err(not_library)?,
+        FileKind::MachOFat32 | FileKind::MachOFat64
+    ) {
+        return Err(PluginError::Universal(path.to_path_buf()));
+    }
     let library = object::File::parse(content.as_slice()).map_err(not_library)?;
     if library.kind() != ObjectKind::Dynamic
         || library.format() != *format
@@ -344,18 +370,22 @@ pub fn check_plugin(path: &Path, target: &str) -> Result<(), PluginError> {
         .and_then(|exports| exports.collect::<Result<Vec<_>, _>>())
         .map_err(not_library)?;
     // Names in the format of macOS start with an additional underscore.
-    let is_abi_function = |name: &[u8]| {
-        let function = ABI_FUNCTION.as_bytes();
-        name == function || name.strip_prefix(b"_") == Some(function)
+    let is_exported = |function: &str| {
+        let function = function.as_bytes();
+        exports.iter().any(|export| {
+            matches!(export.name(), NameOrOrdinal::Name(name)
+                if *name == *function || name.strip_prefix(b"_") == Some(function))
+        })
     };
-    if exports
-        .iter()
-        .any(|export| matches!(export.name(), NameOrOrdinal::Name(name) if is_abi_function(name)))
-    {
-        Ok(())
-    } else {
-        Err(PluginError::NoAbiFunction(path.to_path_buf()))
-    }
+    PLUGIN_FUNCTIONS
+        .into_iter()
+        .find(|function| !is_exported(function))
+        .map_or(Ok(()), |function| {
+            Err(PluginError::MissingFunction {
+                path: path.to_path_buf(),
+                function,
+            })
+        })
 }
 
 /// Plugin that is about to be used
@@ -365,68 +395,87 @@ pub struct UsedPlugin {
     pub package: String,
     /// Canonical path of the plugin
     pub file: PathBuf,
+    /// Whether the file can change without a change of its path
+    pub can_change: bool,
 }
 
 /// Make sure that the user allows all plugins, and remember the answer.
 ///
 /// The answer belongs to the path of a file. A plugin from a registry has its digest in the path,
 /// and one from git the commit, so a changed plugin needs a new answer. The files in a local
-/// directory can change, like the program of a developer.
+/// directory can change, like the program of a developer, and the question says so.
 pub fn require_permission(plugins: &[UsedPlugin], allow: bool) -> Result<(), PluginError> {
     if plugins.is_empty() {
         return Ok(());
     }
     let store = dirs::home_dir()
-        .map(|home| home.join(".mmmpm").join("allowed-plugins.json"))
+        .map(|home| home.join(".mmmpm").join("allowed-plugins"))
         .ok_or(PluginError::HomeDirectory)?;
-    let allowed = read_allowed(&store)?;
-    let key = |plugin: &UsedPlugin| plugin.file.to_string_lossy().into_owned();
     let new: Vec<&UsedPlugin> = plugins
         .iter()
-        .filter(|plugin| !allowed.contains(&key(plugin)))
+        .filter(|plugin| !permission_file(&store, plugin).is_file())
         .collect();
     if new.is_empty() {
         return Ok(());
     }
-    let packages = new
-        .iter()
-        .map(|plugin| plugin.package.as_str())
-        .collect::<Vec<_>>();
     if !allow {
-        let refused = || PluginError::NotAllowed(packages.join(", "));
+        let packages = new.iter().map(|plugin| printable(&plugin.package));
+        let refused = PluginError::NotAllowed(packages.collect::<Vec<_>>().join(", "));
         if !can_ask() {
-            return Err(refused());
+            return Err(refused);
         }
         println!("These packages contain native plugins, which run with all your rights:");
-        new.iter()
-            .for_each(|plugin| println!("  {}\n    {}", plugin.package, plugin.file.display()));
+        new.iter().for_each(|plugin| {
+            println!(
+                "  {}\n    {}",
+                printable(&plugin.package),
+                printable(&plugin.file.to_string_lossy())
+            )
+        });
+        if new.iter().any(|plugin| plugin.can_change) {
+            println!("mmmpm does not ask again when files in your own directories change, for example after 'git pull'.");
+        }
         if !confirm("Do you trust their authors, and allow the plugins?")
             .map_err(PluginError::Prompt)?
         {
-            return Err(refused());
+            return Err(refused);
         }
     }
-    let allowed: BTreeSet<String> = allowed
-        .into_iter()
-        .chain(new.into_iter().map(key))
-        .collect();
-    write_allowed(&store, &allowed)
+    new.into_iter()
+        .try_for_each(|plugin| allow_plugin(&store, plugin))
+}
+
+/// File that exists if the user allowed a plugin
+///
+/// With one file for each answer, processes that run at the same time do not lose answers.
+fn permission_file(store: &Path, plugin: &UsedPlugin) -> PathBuf {
+    store.join(Digest::of(plugin.file.as_os_str().as_encoded_bytes()).hex())
+}
+
+/// Remember that a plugin is allowed. The content of the file only tells people what it is for.
+fn allow_plugin(store: &Path, plugin: &UsedPlugin) -> Result<(), PluginError> {
+    fs::create_dir_all(store).map_err(FileError::at(FileOperation::Create, store))?;
+    let file = permission_file(store, plugin);
+    let content = format!("{}\n", printable(&plugin.file.to_string_lossy()));
+    fs::write(&file, content).map_err(FileError::at(FileOperation::Write, &file))?;
+    Ok(())
 }
 
 /// Directory with links to exactly these plugins, each with the name of its package.
 ///
 /// mimium loads everything in it. It is therefore in the cache and not in the project, which can
-/// come from a stranger together with other files. Its name depends on the content, so projects
-/// that play at the same time do not change the directory of each other.
+/// come from a stranger together with other files.
 pub fn plugin_directory(plugins: &[(&str, &Path)]) -> Result<PathBuf, PluginError> {
+    link_plugins(&cache_dir()?.join("plugin-sets"), plugins)
+}
+
+/// Create the directory in `parent`. Its name depends on the content, so projects that play at the
+/// same time do not change the directory of each other.
+fn link_plugins(parent: &Path, plugins: &[(&str, &Path)]) -> Result<PathBuf, PluginError> {
     let links: Vec<(String, &Path)> = plugins
         .iter()
-        .map(|(package, file)| {
-            // mimium only loads files with this prefix and with the extension of the system.
-            let extension = std::env::consts::DLL_EXTENSION;
-            let name = format!("libmimium_{}.{extension}", module_name(package));
-            (name, *file)
-        })
+        .enumerate()
+        .map(|(index, (package, file))| (link_name(index, package), *file))
         .collect();
     let content = links.iter().fold(Vec::new(), |mut content, (name, file)| {
         [name.as_bytes(), file.as_os_str().as_encoded_bytes()]
@@ -437,10 +486,9 @@ pub fn plugin_directory(plugins: &[(&str, &Path)]) -> Result<PathBuf, PluginErro
             });
         content
     });
-    let parent = cache_dir()?.join("plugin-sets");
     let target = parent.join(Digest::of(&content).hex());
     if !target.is_dir() {
-        let temporary = temporary_directory(&parent)?;
+        let temporary = temporary_directory(parent)?;
         let complete = temporary.path().join("plugins");
         fs::create_dir(&complete).map_err(FileError::at(FileOperation::Create, &complete))?;
         links.iter().try_for_each(|(name, file)| {
@@ -452,32 +500,23 @@ pub fn plugin_directory(plugins: &[(&str, &Path)]) -> Result<PathBuf, PluginErro
     Ok(target)
 }
 
-fn read_allowed(store: &Path) -> Result<BTreeSet<String>, PluginError> {
-    match fs::read(store) {
-        Ok(json) => serde_json::from_slice(&json).map_err(|source| PluginError::ParseAllowed {
-            path: store.to_path_buf(),
-            source,
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(error) => Err(FileError::at(FileOperation::Read, store)(error).into()),
-    }
-}
-
-fn write_allowed(store: &Path, allowed: &BTreeSet<String>) -> Result<(), PluginError> {
-    if let Some(directory) = store.parent() {
-        fs::create_dir_all(directory).map_err(FileError::at(FileOperation::Create, directory))?;
-    }
-    let json = serde_json::to_vec_pretty(allowed).map_err(|source| PluginError::ParseAllowed {
-        path: store.to_path_buf(),
-        source,
-    })?;
-    fs::write(store, json).map_err(FileError::at(FileOperation::Write, store))?;
-    Ok(())
+/// File name for the plugin of a package.
+///
+/// mimium only loads files that start with `libmimium_` and have the extension of the system. It
+/// leaves out names of its own plugins such as `libmimium_guitools`, which a package can have as
+/// well. A long package name is cut, because file names have at most 255 bytes.
+fn link_name(index: usize, package: &str) -> String {
+    let extension = std::env::consts::DLL_EXTENSION;
+    format!(
+        "libmimium_pkg{index}_{:.200}.{extension}",
+        module_name(package)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env::consts::DLL_EXTENSION;
 
     fn system(target: &str, abi: &str) -> PluginSystem {
         PluginSystem {
@@ -533,6 +572,14 @@ mod tests {
         assert!(matches!(invalid("a/b", "{target}"), PluginError::Name(_)));
         assert!(matches!(invalid("a", "x"), PluginError::NoPlaceholder(_)));
         assert!(matches!(invalid("a", "../{target}"), PluginError::Path(_)));
+        ["", "1 ", "a\n"].into_iter().for_each(|abi| {
+            let config = PluginConfig {
+                abi: abi.to_string(),
+                ..config("a", "{target}")
+            };
+            let error = library_path(&config, HOST_TARGET).unwrap_err();
+            assert!(matches!(error, PluginError::Abi(_)), "{abi:?}");
+        });
     }
 
     #[test]
@@ -590,6 +637,79 @@ mod tests {
             Err(PluginError::UnknownTarget { .. })
         ));
         // The running test is a program for this system, not a library.
-        assert!(check_plugin(&std::env::current_exe().unwrap(), HOST_TARGET).is_err());
+        assert!(matches!(
+            check_plugin(&std::env::current_exe().unwrap(), HOST_TARGET),
+            Err(PluginError::OtherTarget { .. } | PluginError::MissingFunction { .. })
+        ));
+        // Header of a macOS library for two architectures
+        let universal = temp.path().join("universal");
+        fs::write(&universal, [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2].repeat(8)).unwrap();
+        assert!(matches!(
+            check_plugin(&universal, "aarch64-apple-darwin"),
+            Err(PluginError::Universal(_))
+        ));
+    }
+
+    /// Compile a library for this system that exports `functions`.
+    fn build_library(path: &Path, functions: &[&str]) {
+        let source = path.with_extension("rs");
+        let code: String = functions
+            .iter()
+            .map(|name| format!("#[no_mangle] pub extern \"C\" fn {name}() {{}}\n"))
+            .collect();
+        fs::write(&source, code).unwrap();
+        let status = std::process::Command::new("rustc")
+            .args(["--crate-type=cdylib", "--crate-name=plugin", "-o"])
+            .args([path, &source])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn plugin_needs_all_functions_that_mimium_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("plugin").with_extension(DLL_EXTENSION);
+        build_library(&path, &PLUGIN_FUNCTIONS);
+        check_plugin(&path, HOST_TARGET).unwrap();
+        build_library(&path, &PLUGIN_FUNCTIONS[..4]);
+        assert!(matches!(
+            check_plugin(&path, HOST_TARGET),
+            Err(PluginError::MissingFunction { function, .. }) if function == PLUGIN_FUNCTIONS[4]
+        ));
+    }
+
+    #[test]
+    fn directory_has_a_link_for_each_plugin() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("plugin");
+        write(file.clone());
+        let long = "a".repeat(251);
+        let plugins = [("guitools", file.as_path()), (long.as_str(), &file)];
+        let sets = temp.path().join("sets");
+        let directory = link_plugins(&sets, &plugins).unwrap();
+        assert_eq!(link_plugins(&sets, &plugins).unwrap(), directory);
+        let mut names: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0], format!("libmimium_pkg0_guitools.{DLL_EXTENSION}"));
+        assert_ne!(link_plugins(&sets, &plugins[..1]).unwrap(), directory);
+    }
+
+    #[test]
+    fn permission_belongs_to_one_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("allowed");
+        let plugin = |file: &str| UsedPlugin {
+            package: "synth".to_string(),
+            file: PathBuf::from(file),
+            can_change: false,
+        };
+        allow_plugin(&store, &plugin("a")).unwrap();
+        assert!(permission_file(&store, &plugin("a")).is_file());
+        assert!(!permission_file(&store, &plugin("b")).is_file());
     }
 }

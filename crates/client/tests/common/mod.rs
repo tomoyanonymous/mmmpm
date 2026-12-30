@@ -12,14 +12,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// Compile a small library that exports the function by which mmmpm recognizes a plugin.
+/// Compile a small library that exports `functions`.
 #[cfg(unix)]
-pub fn build_plugin(path: &Path, function: &str) {
+pub fn build_plugin(path: &Path, functions: &[&str]) {
     let source = path.with_extension("c");
-    write(
-        source.clone(),
-        &format!("const char *{function}(void) {{ return \"1\"; }}\n"),
-    );
+    let code: String = functions
+        .iter()
+        .map(|function| format!("const char *{function}(void) {{ return \"1\"; }}\n"))
+        .collect();
+    write(source.clone(), &code);
     // Keeps the file within the limits of the test registry
     let small: &[&str] = if cfg!(target_os = "linux") {
         &["-nostdlib", "-s", "-Wl,-z,noseparate-code"]

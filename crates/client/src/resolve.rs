@@ -251,7 +251,7 @@ pub async fn resolve(
         let registry = Registry::for_project(registry, &lock)?;
         resolve_registry_packages(found, &manifest.name, &registry, &lock, &mimium).await?
     };
-    check_module_names(&resolution)?;
+    check_module_names(&manifest.name, &resolution)?;
     Ok(resolution)
 }
 
@@ -270,7 +270,12 @@ fn with_local_plugins(packages: Resolution, mimium: &Mimium) -> Result<Resolutio
             )
             .map_err(|source| ResolveError::Plugin {
                 name: name.clone(),
-                source,
+                source: match (source, &package.source) {
+                    (PluginError::Missing(file), PackageSource::Git(_)) => {
+                        PluginError::NotCommitted(file)
+                    }
+                    (source, _) => source,
+                },
             })?;
             Ok((name, ResolvedPackage { plugin, ..package }))
         })
@@ -490,9 +495,12 @@ fn fetch_commit(
 }
 
 /// Reject packages such as `my-synth` and `my_synth`, which share one mimium module name.
-fn check_module_names(resolution: &Resolution) -> Result<(), ResolveError> {
-    resolution
-        .keys()
+///
+/// The project counts as well, since it cannot load a package that has its own module name.
+fn check_module_names(project_name: &str, resolution: &Resolution) -> Result<(), ResolveError> {
+    let project_name = project_name.to_string();
+    std::iter::once(&project_name)
+        .chain(resolution.keys())
         .try_fold(BTreeMap::<String, &String>::new(), |modules, name| {
             let module = module_name(name);
             match modules.get(&module) {
