@@ -18,15 +18,14 @@ targets = [
 # Zip opens without other programs on Windows, and tar.gz on the others.
 windows-archive = ".zip"
 unix-archive = ".tar.gz"
-# The first of these that is set. The last one is the default.
-install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
+install-path = ["$XDG_BIN_HOME/", "~/.local/bin"]
 install-updater = false
 # Releases are started on the "Actions" page. A pull request only checks the configuration.
 dispatch-releases = true
-pr-run-mode = "upload"
-# Writes the files in third-party-licenses/, which are part of every archive.
+pr-run-mode = "plan"
 # Installs the finished files on every system before they are published.
 global-artifacts-jobs = ["./check-installers"]
+# Writes the files in third-party-licenses/, which are part of every archive.
 github-build-setup = "../release-setup.yml"
 include = [
     "third-party-licenses/THIRD_PARTY_LICENSES.txt",
