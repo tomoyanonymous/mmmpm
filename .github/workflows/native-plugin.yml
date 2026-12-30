@@ -23,10 +23,12 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
+  # With a new version, also change the checksums below, ci.yml, and Cargo.toml of the example.
+  MIMIUM_VERSION: v4.2.0
 
 jobs:
   build:
@@ -71,12 +73,13 @@ jobs:
           sudo apt-get install -y libasound2-dev
       - name: Install mimium
         env:
-          PACKAGE: mimium-v4.2.0-${{ matrix.target }}
+          PACKAGE: mimium-${{ env.MIMIUM_VERSION }}-${{ matrix.target }}
           SHA256: ${{ matrix.sha256 }}
         run: |
-          curl -fsSLO --retry 3 "https://github.com/mimium-org/mimium-rs/releases/download/v4.2.0/$PACKAGE.zip"
+          curl -fsSLO --retry 3 "https://github.com/mimium-org/mimium-rs/releases/download/$MIMIUM_VERSION/$PACKAGE.zip"
           # Not every system has sha256sum.
-          test "$(openssl dgst -sha256 -r "$PACKAGE.zip" | cut -d ' ' -f 1)" = "$SHA256"
+          test "$(openssl dgst -sha256 -r "$PACKAGE.zip" | cut -d ' ' -f 1)" = "$SHA256" ||
+            { echo "Wrong checksum of $PACKAGE.zip" >&2; exit 1; }
           unzip -q "$PACKAGE.zip"
           echo "MMMPM_MIMIUM_CLI=$GITHUB_WORKSPACE/$PACKAGE/mimium-cli" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
