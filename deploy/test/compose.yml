@@ -22,6 +22,8 @@ services:
   backup:
     environment:
       BACKUP_DESTINATION: backup:backup/registry
+      # A real backup.env in this directory must not be told about the test.
+      BACKUP_PING_URL: ""
       BACKUP_MAX_DISK_PERCENT: 101
       RCLONE_CONFIG_BACKUP_TYPE: s3
       RCLONE_CONFIG_BACKUP_PROVIDER: Other

@@ -13,7 +13,7 @@ The files of releases are in a volume on the machine, or in an S3-compatible ser
 
 ## Install
 
-You need a machine with Docker Engine 25 or later, the Compose plugin, and a domain.
+You need a machine with Docker Engine 27 or later, the Compose plugin, and a domain.
 
 1. Point the DNS records of the domain (`A`, and `AAAA` for IPv6) to the machine. If the DNS is at Cloudflare, select "DNS only": its proxy [refuses requests above 100 MB](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/) on the free plan, and releases can have 1 GiB.
 2. Open the ports 22, 80 and 443 in the firewall of the provider, and close all others. A firewall on the machine such as `ufw` [does not apply to ports that Docker publishes](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw).
@@ -46,16 +46,18 @@ All commands below have to run in `deploy/`.
 
 Downloads then go directly from R2 to the user. Uploads still pass through the server, which checks them.
 
-To move an existing registry from the volume to a bucket, stop the server, back up, change `.env`, and run `docker compose up -d backup`. Then [restore](#restore) the newest dump with `--replace`, which copies all files to the new place, and start the server.
+To move an existing registry from the volume to a bucket, stop the server, back up, change `.env`, and run `docker compose up -d backup`. Then [restore](#restore) the newest dump with `--replace`, which copies all files to the new place, and run `docker compose up -d --wait`. `docker compose start` would keep the old settings.
 
 ## Backup
 
 The `backup` service runs once a day, and when it starts. After a failure it tries again every hour. It does nothing until the first name is registered. Each run
 
-1. dumps the database to `db/<time>.dump`,
+1. dumps the database,
 2. copies new files of releases to `files/sha256/<digest>`,
 3. loads the dump into a temporary database, and checks that the backup has all files that its releases need,
-4. deletes dumps that are older than 30 days. It never deletes files of releases.
+4. stores the dump as `db/<time>.dump`, and deletes dumps that are older than 30 days. It never deletes files of releases.
+
+If the registry is empty although there are backups, the run fails, because the database was probably lost.
 
 Signed releases cannot be created again by the operator, so put the backup in **another place** with `backup.env`. After the first name is registered, run `docker compose exec backup mmmpm-backup backup` once to check the settings. Without this file, the backup is only in a volume of the same machine, which protects against mistakes but not against the loss of the machine. Every [remote of rclone](https://rclone.org/overview/) works, for example an S3-compatible service or SFTP.
 
@@ -121,11 +123,14 @@ git pull
 docker compose exec backup mmmpm-backup backup
 docker compose pull
 docker compose up -d --wait
+docker compose restart caddy    # read a changed Caddyfile
 ```
 
-The server updates the tables of the database when it starts. An older server may not work with the new tables, so to go back, set `MMMPM_VERSION` in `.env` to the tag of the old image, such as `sha-<commit>`, and restore the dump from before the update.
+If you build the images on the machine, replace the third and fourth command by `docker compose up -d --build --wait`.
 
-PostgreSQL stays at version 16. A new major version cannot read the files of the old one: back up, change the version in `deploy/compose.yml` and `deploy/backup/Dockerfile`, delete the volume `mmmpm_postgres_data`, and restore.
+The server updates the tables of the database when it starts. An older server may not work with the new tables, so to go back, set `MMMPM_VERSION` in `.env` to the tag of the old image, `sha-<full commit id>`, and restore the dump from before the update.
+
+PostgreSQL stays at version 16. A new major version cannot read the files of the old one: that needs a backup, new images, an empty volume `mmmpm_postgres_data` and a restoration. Also compare the path of the volume, which [changed in the images from version 18](https://hub.docker.com/_/postgres).
 
 Updates of the system need a restart from time to time. The services start again by themselves.
 

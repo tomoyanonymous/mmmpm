@@ -20,7 +20,7 @@ if [ "$storage" = s3 ]; then
 fi
 
 compose() {
-    # The empty file replaces the settings of a real deployment in the same directory.
+    # The empty file replaces a real .env in the same directory.
     docker compose -p mmmpm-test --env-file /dev/null -f compose.yml -f test/compose.yml "$@"
 }
 finish() {
@@ -76,16 +76,30 @@ client kick key new
 client kick publish
 
 step "Back up"
+package spam ''
+client spam publish
 compose exec -T backup mmmpm-backup backup
+compose exec -T server mmmpm-server remove spam --reason test --yes
+# A file of a removed release stays in the backup, but is not restored.
+sleep 1
+compose exec -T backup mmmpm-backup backup | tee "$work/log"
+grep -q "with 2 files" "$work/log"
 compose exec -T backup mmmpm-backup verify --content
 compose exec -T backup mmmpm-backup healthy
 expect_failure "The database is in use" compose exec -T backup mmmpm-backup restore
 
 step "Refuse to delete a registry"
 compose stop server
-expect_failure "has 1 names" compose exec -T backup mmmpm-backup restore
+expect_failure "has 2 names" compose exec -T backup mmmpm-backup restore
 newest=$(compose exec -T backup mmmpm-backup list | tail -n 1)
 compose exec -T backup mmmpm-backup restore --replace "$newest"
+
+step "Notice a lost database"
+compose stop postgres
+expect_failure "connect" compose exec -T backup mmmpm-backup backup
+compose up -d --wait postgres
+compose exec -T postgres psql -q -U mmmpm mmmpm_registry -c 'TRUNCATE works CASCADE'
+expect_failure "Was the database lost?" compose exec -T backup mmmpm-backup backup
 
 step "Lose everything except the backup"
 compose rm -fsv caddy server backup postgres

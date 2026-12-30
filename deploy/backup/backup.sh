@@ -5,9 +5,9 @@
 #   db/<time>.dump         one dump of the database for each backup
 #   files/sha256/<digest>  the files of all releases, which never change
 #
-# The dump is made first. A release becomes visible only after its files are stored, so the files
-# copied afterwards include all files that the dump refers to.
-set -eu
+# The database is dumped first. A release becomes visible only after its files are stored, so the
+# files copied afterwards include all files that the dump refers to.
+set -euo pipefail
 
 : "${BACKUP_DESTINATION:=/backup}"
 : "${BACKUP_INTERVAL_HOURS:=24}"
@@ -62,8 +62,9 @@ query() { # <database> <statement>
         psql -X -q -At -v ON_ERROR_STOP=1 -d "$1" -c "$2"
 }
 
+# Names of all dumps. A destination without any backup has no directory (3).
 dumps() {
-    rclone lsf "$DESTINATION/db" --files-only --include '*.dump' | sort
+    { rclone lsf "$DESTINATION/db" --files-only --include '*.dump' || [ $? -eq 3 ]; } | sort
 }
 
 newest_dump() {
@@ -72,37 +73,33 @@ newest_dump() {
     echo "$newest"
 }
 
-# Load a dump into a database of its own, and check that the backup has all files it needs.
+fetch_dump() { # <dump>
+    rclone copyto "$DESTINATION/db/$1" "$WORK/dump"
+}
+
+# Load "$WORK/dump" into a database of its own, and check that the backup has all files it needs.
 # "$WORK/needed" lists these files afterwards.
-load() { # <dump>
+load() {
     query postgres "DROP DATABASE IF EXISTS $LOADED"
     query postgres "CREATE DATABASE $LOADED"
-    rclone copyto "$DESTINATION/db/$1" "$WORK/loaded.dump"
-    pg_restore --exit-on-error --single-transaction --no-owner -d "$LOADED" "$WORK/loaded.dump"
-    rm "$WORK/loaded.dump"
-
-    if [ "$(query "$LOADED" "SELECT to_regclass('release_files') IS NOT NULL")" = t ]; then
-        query "$LOADED" "SELECT DISTINCT file FROM release_files
-            JOIN releases ON releases.digest = release_files.release
-            WHERE releases.removed_at IS NULL"
-    else
-        # Dumps of older servers name the files only in the signed releases.
-        query "$LOADED" "SELECT DISTINCT artifact->>'digest' FROM releases,
-            jsonb_array_elements(convert_from(payload, 'UTF8')::jsonb->'artifacts') artifact"
-    fi >"$WORK/digests"
+    pg_restore --exit-on-error --single-transaction --no-owner -d "$LOADED" "$WORK/dump"
+    query "$LOADED" "SELECT DISTINCT file FROM release_files
+        JOIN releases ON releases.digest = release_files.release
+        WHERE releases.removed_at IS NULL" >"$WORK/digests"
     tr : / <"$WORK/digests" | sort >"$WORK/needed"
     if [ -s "$WORK/needed" ]; then
         rclone lsf --files-only -R "$DESTINATION/files" | sort >"$WORK/stored"
         comm -23 "$WORK/needed" "$WORK/stored" >"$WORK/missing"
         if [ -s "$WORK/missing" ]; then
             cat "$WORK/missing" >&2
-            fail "The backup $1 lacks the files above"
+            fail "The backup lacks the files above"
         fi
     fi
 }
 
 verify() { # <dump> [--content]
-    load "$1"
+    fetch_dump "$1"
+    load
     query postgres "DROP DATABASE $LOADED"
     if [ "${2:-}" = --content ] && [ -s "$WORK/needed" ]; then
         rclone hashsum sha256 --download "$DESTINATION/files/sha256" >"$WORK/content"
@@ -115,9 +112,15 @@ verify() { # <dump> [--content]
     log "$1 can be restored and has all $(wc -l <"$WORK/needed") files"
 }
 
-# Number of registered names. A server that never started has no tables.
+# Number of registered names. A server that never started has no tables, and an interrupted
+# restoration leaves no database. Results are assigned first, because "set -e" ignores a failed
+# command in the condition of "if".
 count_names() {
-    if [ "$(query "$PGDATABASE" "SELECT to_regclass('works') IS NOT NULL")" = t ]; then
+    exists=$(query postgres "SELECT count(*) FROM pg_database WHERE datname = '$PGDATABASE'")
+    if [ "$exists" -eq 1 ]; then
+        exists=$(query "$PGDATABASE" "SELECT count(to_regclass('works'))")
+    fi
+    if [ "$exists" -eq 1 ]; then
         query "$PGDATABASE" "SELECT count(*) FROM works"
     else
         echo 0
@@ -125,26 +128,29 @@ count_names() {
 }
 
 backup() {
-    # On a new machine, an empty dump would be the newest one, and hide the dump to restore.
-    if [ "$(count_names)" -eq 0 ]; then
+    names=$(count_names)
+    if [ "$names" -eq 0 ]; then
+        # An empty dump would be the newest one, and hide the dump to restore.
+        old=$(dumps)
+        [ -z "$old" ] || fail "The registry is empty, but there are backups. Was the database lost?"
         date +%s >"$STATE/last-backup"
         log "The registry is empty, so there is nothing to back up"
         return
     fi
     name=$(date -u +%Y%m%dT%H%M%SZ).dump
-    pg_dump --format=custom --file="$WORK/new.dump"
-    rclone copyto "$WORK/new.dump" "$DESTINATION/db/$name"
-    rm "$WORK/new.dump"
+    pg_dump --format=custom --file="$WORK/dump"
     # A file with the same name has the same content. If the size differs, one of them is damaged,
     # and --immutable keeps the copy in the backup. A new S3 storage without any file is reported
-    # as a missing directory (3). If files are really missing, the verification finds that.
+    # as a missing directory (3). If files are really missing, the check of the dump finds that.
     rclone copy --size-only --immutable --include "$ONLY_FILES" "$STORE" "$DESTINATION/files" ||
         [ $? -eq 3 ] || fail "Failed to copy the files"
-    verify "$name"
-    # Only complete backups replace old ones.
+    load
+    query postgres "DROP DATABASE $LOADED"
+    # The dump comes last, so that every dump in the backup is complete.
+    rclone copyto "$WORK/dump" "$DESTINATION/db/$name"
     rclone delete "$DESTINATION/db" --include '*.dump' --min-age "${BACKUP_KEEP_DAYS}d"
     date +%s >"$STATE/last-backup"
-    log "Backup $name is complete"
+    log "Backup $name is complete, with $(wc -l <"$WORK/needed") files"
 }
 
 restore() { # <dump> [--replace]
@@ -153,7 +159,8 @@ restore() { # <dump> [--replace]
     names=$(count_names)
     [ "$names" -eq 0 ] || [ "${2:-}" = --replace ] ||
         fail "The registry has $names names. Use --replace to delete them"
-    load "$1"
+    fetch_dump "$1"
+    load
     # Only files that a release needs are copied, so that removed files do not come back.
     if [ -s "$WORK/needed" ]; then
         rclone copy --size-only --files-from "$WORK/needed" "$DESTINATION/files" "$STORE"
@@ -190,13 +197,17 @@ schedule() {
     esac
     # A signal ends the shell only while it waits, not while it sleeps in the foreground.
     trap 'exit 0' TERM INT
+    # After a restart of the machine, Docker does not wait for the database.
+    pg_isready -q -t 60 || true
     while true; do
-        if "$0" backup && disk_has_space; then
-            ping_monitor ''
-            pause=$((BACKUP_INTERVAL_HOURS * 3600))
-        else
+        pause=$((BACKUP_INTERVAL_HOURS * 3600))
+        if ! "$0" backup; then
             ping_monitor /fail
             pause=$RETRY_SECONDS
+        elif ! disk_has_space; then
+            ping_monitor /fail
+        else
+            ping_monitor ''
         fi
         sleep "$pause" &
         wait $!
