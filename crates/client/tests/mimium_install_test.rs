@@ -119,7 +119,7 @@ fn installed_mimium_plays_with_its_library() {
     let version = run(&proxy, &home, &home, &["--version"]).output().unwrap();
     assert_eq!(text(&version.stdout), "mimium-cli 4.2.0\n");
 
-    let library = home.join(".mmmpm/mimium/4.2.0/lib");
+    let library = home.join(".mimium/versions/4.2.0/lib");
     let direct = run(&proxy, &home, &home, &["--no-gui", "a.mmm"])
         .output()
         .unwrap();
@@ -175,7 +175,7 @@ fn failed_installation_keeps_the_current_version() {
         assert!(!output.status.success());
         let error = text(&output.stderr);
         assert!(error.contains(message), "{error}");
-        let default = fs::read_to_string(home.join(".mmmpm/mimium/default")).unwrap();
+        let default = fs::read_to_string(home.join(".mimium/versions/default")).unwrap();
         assert_eq!(default, "4.2.0\n");
     });
 }
@@ -234,7 +234,7 @@ fn incomplete_installation_is_replaced() {
     let home = temp.path();
     let releases = serve_releases();
     assert!(install(home, &releases, &[]).status.success());
-    let program = home.join(".mmmpm/mimium/4.2.0/mimium-cli");
+    let program = home.join(".mimium/versions/4.2.0/mimium-cli");
     fs::remove_file(&program).unwrap();
     assert!(install(home, &releases, &[]).status.success());
     assert!(program.is_file());

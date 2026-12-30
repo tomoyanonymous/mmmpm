@@ -27,7 +27,7 @@ On Windows (x86_64), in PowerShell:
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/tomoyanonymous/mmmpm/releases/latest/download/install.ps1 | iex"
 ```
 
-This installs `mmmpm` and the newest release of [mimium](https://mimium.org). `mmmpm` and `mimium-cli` go into `~/.local/bin`, which is added to your `PATH`. `MMMPM_NO_MODIFY_PATH=1` leaves `PATH` as it is, and `XDG_BIN_HOME` selects another directory. On Linux, you need glibc 2.35 or newer, as in Ubuntu 22.04, and the ALSA library, which is in the package `libasound2t64`, `libasound2` or `alsa-lib`.
+This installs `mmmpm` and the newest release of [mimium](https://mimium.org). `mmmpm` and `mimium-cli` go into `~/.mimium/bin`, which is added to your `PATH`. `MMMPM_NO_MODIFY_PATH=1` leaves `PATH` as it is, and `MMMPM_INSTALL_DIR` selects another directory. On Linux, you need glibc 2.35 or newer, as in Ubuntu 22.04, and the ALSA library, which is in the package `libasound2t64`, `libasound2` or `alsa-lib`.
 
 To update both, run the same command again. On Windows, first stop everything that mimium plays. To use a certain version of mimium, run `mmmpm mimium install`:
 
@@ -36,9 +36,9 @@ mmmpm mimium install          # the newest version
 mmmpm mimium install 4.2.0    # this version
 ```
 
-mimium is in `~/.mmmpm/mimium`, with one directory for each version. The command `mimium-cli` runs the one that you installed last, together with its standard library. It finds modules of the standard library before files with the same name in a `lib/` directory of your project. If you already have another `mimium-cli`, the order of the directories in your `PATH` decides which one your shell runs. One that is already in `~/.local/bin` is replaced. The editor extension for mimium still downloads its own copy.
+mimium is in `~/.mimium/versions`, with one directory for each version. The command `mimium-cli` runs the one that you installed last, together with its standard library. It finds modules of the standard library before files with the same name in a `lib/` directory of your project. If you already have another `mimium-cli`, the order of the directories in your `PATH` decides which one your shell runs. The editor extension for mimium still downloads its own copy, directly into `~/.mimium`. The two do not disturb each other.
 
-If you only want `mmmpm`, use `mmmpm-installer.sh` or `mmmpm-installer.ps1` instead of `install.sh` or `install.ps1` in the commands above. Its `mimium-cli` then runs the next one in your `PATH`. The [releases](https://github.com/tomoyanonymous/mmmpm/releases) also have the archives. To uninstall, delete `mmmpm` and `mimium-cli` from `~/.local/bin`, and the directory `~/.mmmpm/mimium`. The rest of `~/.mmmpm` contains your key, so do not delete it.
+If you only want `mmmpm`, use `mmmpm-installer.sh` or `mmmpm-installer.ps1` instead of `install.sh` or `install.ps1` in the commands above. Its `mimium-cli` then runs the next one in your `PATH`. The [releases](https://github.com/tomoyanonymous/mmmpm/releases) also have the archives. To uninstall, delete the directories `~/.mimium/bin` and `~/.mimium/versions`. Do not delete `~/.mmmpm`, which contains your key.
 
 #### Build from source
 This works on other systems too, and needs [Rust](https://rustup.rs) and a C compiler. In a copy of this repository:

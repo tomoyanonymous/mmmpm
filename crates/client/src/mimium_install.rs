@@ -1,6 +1,6 @@
 //! Installation of mimium itself
 //!
-//! Releases of mimium are unpacked into `~/.mmmpm/mimium/<version>/`, and `~/.mmmpm/mimium/default`
+//! Releases of mimium are unpacked into `~/.mimium/versions/<version>/`, and `~/.mimium/versions/default`
 //! contains the version in use. The installer of mmmpm also links mmmpm as `mimium-cli`. Under that
 //! name, it only runs the installed mimium-cli. A link to mimium-cli itself would not do, because
 //! mimium looks for its plugins beside the executable, and does not look for its library there.
@@ -104,7 +104,7 @@ impl InstalledMimium {
 
 /// Directory with the installed versions
 fn installations() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".mmmpm").join("mimium"))
+    dirs::home_dir().map(|home| home.join(".mimium").join("versions"))
 }
 
 /// Library directories for mimium: `packages`, the ones that the user configured, and then the
@@ -351,7 +351,7 @@ mod tests {
     fn proxy_is_recognized_by_its_name() {
         let is_proxy = |name: &str| is_mimium_proxy(Some(name.into()));
         assert!(is_proxy("mimium-cli"));
-        assert!(is_proxy("/home/a/.local/bin/mimium-cli"));
+        assert!(is_proxy("/home/a/.mimium/bin/mimium-cli"));
         assert!(is_proxy("mimium-cli.exe"));
         assert!(!is_proxy("mmmpm"));
         assert!(!is_mimium_proxy(None));

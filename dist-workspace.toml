@@ -18,7 +18,8 @@ targets = [
 # Zip opens without other programs on Windows, and tar.gz on the others.
 windows-archive = ".zip"
 unix-archive = ".tar.gz"
-install-path = ["$XDG_BIN_HOME/", "~/.local/bin"]
+# Beside the versions of mimium, and where the editor extension finds the programs without PATH.
+install-path = "~/.mimium/bin"
 install-updater = false
 # Releases are started on the "Actions" page. A pull request only checks the configuration.
 dispatch-releases = true

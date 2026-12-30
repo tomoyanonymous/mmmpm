@@ -15,8 +15,8 @@ main() {
     sh "$script"
 
     # The same order as in mmmpm-installer.sh
-    bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
-    bin="${MMMPM_INSTALL_DIR:-${CARGO_DIST_FORCE_INSTALL_DIR:-${MMMPM_UNMANAGED_INSTALL:-$bin}}}"
+    bin="${CARGO_DIST_FORCE_INSTALL_DIR:-${MMMPM_UNMANAGED_INSTALL:-$HOME/.mimium/bin}}"
+    bin="${MMMPM_INSTALL_DIR:-$bin}"
     mmmpm="$bin/mmmpm"
     if ! "$mmmpm" mimium install; then
         echo "mmmpm is installed, but mimium is not. To try again, run: $mmmpm mimium install" >&2

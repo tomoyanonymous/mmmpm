@@ -13,7 +13,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "`$ErrorActionPreference 
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install mmmpm' }
 
 # The same order as in mmmpm-installer.ps1
-$bin = @($env:MMMPM_INSTALL_DIR, $env:CARGO_DIST_FORCE_INSTALL_DIR, $env:MMMPM_UNMANAGED_INSTALL, $env:XDG_BIN_HOME, (Join-Path $HOME '.local\bin')) | Where-Object { $_ } | Select-Object -First 1
+$bin = @($env:MMMPM_INSTALL_DIR, $env:CARGO_DIST_FORCE_INSTALL_DIR, $env:MMMPM_UNMANAGED_INSTALL, (Join-Path $HOME '.mimium\bin')) | Where-Object { $_ } | Select-Object -First 1
 $mmmpm = Join-Path $bin 'mmmpm.exe'
 & $mmmpm mimium install
 if ($LASTEXITCODE -ne 0) { throw "mmmpm is installed, but mimium is not. To try again, run: $mmmpm mimium install" }
