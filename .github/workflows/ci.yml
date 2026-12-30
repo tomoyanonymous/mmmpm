@@ -14,6 +14,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Full debug information needs several times the space, and the disk of a runner is small.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   linux:
@@ -52,8 +54,6 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Start an S3-compatible service
         run: docker compose -f docker/compose.yml up -d --wait s3
-      - name: Run server tests that need PostgreSQL or S3
-        run: cargo test -p mmmpm-server --locked -- --ignored
       - name: Install mimium
         run: |
           sudo apt-get update
@@ -63,8 +63,10 @@ jobs:
           echo "$MIMIUM_SHA256  $MIMIUM_PACKAGE.zip" | sha256sum --check
           unzip -q "$MIMIUM_PACKAGE.zip"
           echo "MMMPM_MIMIUM_CLI=$RUNNER_TEMP/$MIMIUM_PACKAGE/mimium-cli" >> "$GITHUB_ENV"
-      - name: Run client tests that need mimium or PostgreSQL
-        run: cargo test -p mmmpm-client --locked -- --ignored
+      # The whole workspace as above, because selecting a package changes the features of the
+      # dependencies, and builds most of them again.
+      - name: Run tests that need mimium, PostgreSQL or S3
+        run: cargo test --workspace --locked --no-fail-fast -- --ignored
 
   # The server and its database driver are only built on Linux.
   client:
