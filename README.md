@@ -13,8 +13,6 @@ mmmpm is an OSS-friendly package registry and client for the music programming l
 ## Getting Started (users)
 
 ### Install the CLI
-There is no release yet, so the commands for the installers do not work until the first one. Until then, [build mmmpm from source](#build-from-source).
-
 On Linux (x86_64) and macOS (Apple silicon):
 
 ```bash
