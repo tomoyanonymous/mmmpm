@@ -3,9 +3,12 @@
 # This is a template. To use it, copy the file to .github/workflows/ in the repository of your
 # package. It is optional: mmmpm publishes libraries from any computer or CI service.
 #
-# Start it on the "Actions" page of the repository. Then download the libraries into the package,
-# and publish it from your own computer, so that your key stays there:
+# Start it on the "Actions" page of the repository, where it appears once it is on the default
+# branch. Then download the libraries into the package, and publish it from your own computer, so
+# that your key stays there. Delete the libraries of the last version first, because the download
+# does not replace them, and mmmpm cannot tell that they are old:
 #
+#     rm -rf plugins
 #     gh run download <run id> --dir plugins
 #     mmmpm publish --dry-run
 #     mmmpm publish

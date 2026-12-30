@@ -10,16 +10,21 @@ on:
       - .github/workflows/build-plugin.yml
       - .github/workflows/native-plugin.yml
       - test-packages/native-plugin/**
+      - crates/client/build.rs
+      - crates/client/src/install.rs
       - crates/client/src/mimium.rs
       - crates/client/src/play.rs
       - crates/client/src/plugin.rs
+      - crates/client/src/publish.rs
+      - crates/client/src/resolve.rs
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A cancelled run would not save its build of mimium for the next one.
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -85,7 +90,8 @@ jobs:
           "$mmmpm" install --allow-plugins
           for backend in vm wasm; do
             "$mmmpm" play -- "--backend=$backend" --times 2 --output-format csv --output "$backend.csv"
-            tr -d '\r' < "$backend.csv" | diff - expected.csv
+            # Git and mimium can both write CRLF on Windows.
+            diff <(tr -d '\r' < expected.csv) <(tr -d '\r' < "$backend.csv")
           done
       - name: Check that all libraries can be published
         run: |

@@ -197,17 +197,26 @@ Build the library for each system, on any computer or CI service, and put the fi
 
 `mmmpm publish` sends the libraries beside the archive. A published version cannot get more plugins later. `mmmpm play` also loads the plugin of the current project itself.
 
-See [test-packages/native-plugin](test-packages/native-plugin) for a complete example.
+See [test-packages/native-plugin](test-packages/native-plugin) for a complete example. To play it, first build the plugin in `gain` and copy it to where mmmpm looks for it, here on Linux:
+
+```bash
+cargo build --release --target x86_64-unknown-linux-gnu
+mkdir -p plugins/x86_64-unknown-linux-gnu
+cp target/x86_64-unknown-linux-gnu/release/libexample_gain.so plugins/x86_64-unknown-linux-gnu/
+```
+
+Then run `mmmpm play` in `song`.
 
 #### Build with GitHub Actions
 If you do not have all systems, GitHub Actions can build the libraries. This is optional, and mmmpm does not depend on it.
 
 1. Copy [build-plugin.yml](.github/workflows/build-plugin.yml) to `.github/workflows/` in the repository of your package. It expects `Cargo.toml` and `Cargo.lock` at the root, and builds for the systems for which mimium has releases.
 2. Leave out `dir` in `mmmpm.toml`, so that mmmpm looks into `plugins/{target}`, and add `/plugins` to `.gitignore`.
-3. Start the workflow on the "Actions" page of the repository.
-4. Download the libraries with the [GitHub CLI](https://cli.github.com), and publish from your own computer. Your key does not have to be on GitHub.
+3. Push it to the default branch, and start the workflow on the "Actions" page of the repository.
+4. Delete the libraries of the last version, because the download does not replace them, and mmmpm cannot tell that they are old. Then download the new ones with the [GitHub CLI](https://cli.github.com), and publish from your own computer. Your key does not have to be on GitHub.
 
 ```bash
+rm -rf plugins
 gh run download <run id> --dir plugins
 mmmpm publish --dry-run
 mmmpm publish
