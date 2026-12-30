@@ -23,7 +23,7 @@ install-path = "~/.mimium/bin"
 install-updater = false
 # Releases are started on the "Actions" page. A pull request only checks the configuration.
 dispatch-releases = true
-pr-run-mode = "upload"
+pr-run-mode = "plan"
 # Installs the finished files on every system before they are published.
 global-artifacts-jobs = ["./check-installers"]
 # Writes the files in third-party-licenses/, which are part of every archive.
