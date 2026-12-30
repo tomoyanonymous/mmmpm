@@ -37,11 +37,11 @@ pub fn temporary_directory(parent: &Path) -> Result<TempDir, FileError> {
         .map_err(FileError::at(FileOperation::Create, parent))
 }
 
-/// Move a complete download to its place, so that an interrupted one leaves nothing there.
+/// Move a complete file or directory to its place, so that an interrupted one leaves nothing there.
 pub fn move_into_place(complete: &Path, target: &Path) -> Result<(), FileError> {
     match fs::rename(complete, target) {
         // Another process may have finished the same download first.
-        Err(_) if target.is_dir() => Ok(()),
+        Err(_) if target.exists() => Ok(()),
         result => result.map_err(FileError::at(FileOperation::Create, target)),
     }
 }

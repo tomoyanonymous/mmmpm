@@ -1,18 +1,16 @@
 //! Playing a project with mimium
 
 use crate::install::{install_project, InstallError};
+use crate::mimium::{Mimium, MimiumError};
+use crate::plugin::{local_plugin, plugin_directory, require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, PACKAGES_DIR};
+use mmmpm_common::PackageManifest;
 use std::env::{self, JoinPathsError};
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::ExitStatus;
 use thiserror::Error;
 
-/// Environment variable that selects the mimium executable
-const MIMIUM_CLI_ENV: &str = "MMMPM_MIMIUM_CLI";
-/// Executable used when `MMMPM_MIMIUM_CLI` is not set
-const DEFAULT_MIMIUM_CLI: &str = "mimium-cli";
 /// Environment variable that mimium reads for additional library directories
 const MIMIUM_LIB_PATH_ENV: &str = "MIMIUM_LIB_PATH";
 
@@ -25,44 +23,81 @@ pub enum PlayError {
     Install(#[from] InstallError),
     #[error("{} not found", .0.display())]
     SourceNotFound(PathBuf),
-    #[error("{program} not found. Install mimium (https://mimium.org) or set {MIMIUM_CLI_ENV}")]
-    MimiumNotFound { program: String },
-    #[error("Failed to run {program}")]
-    Run { program: String, source: io::Error },
+    #[error(transparent)]
+    Mimium(#[from] MimiumError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
     #[error("Failed to build {MIMIUM_LIB_PATH_ENV}")]
     LibraryPath(#[from] JoinPathsError),
 }
 
 /// Install the dependencies, then play `file` or the entry file of the project.
 ///
-/// `mimium_args` are passed to mimium-cli unchanged.
+/// `mimium_args` are passed to mimium-cli unchanged. `allow_plugins` answers the question whether
+/// native plugins can be used.
 pub async fn handle_play(
     file: Option<&Path>,
     mimium_args: &[OsString],
+    allow_plugins: bool,
 ) -> Result<ExitStatus, PlayError> {
     let project_root = find_project_root()?;
+    let manifest = read_manifest(&project_root)?;
     let source = file.map_or_else(
-        || read_manifest(&project_root).map(|m| project_root.join(m.entry_path())),
-        |file| Ok(file.to_path_buf()),
-    )?;
+        || project_root.join(manifest.entry_path()),
+        Path::to_path_buf,
+    );
     if !source.is_file() {
         return Err(PlayError::SourceNotFound(source));
     }
-    install_project(&project_root, None).await?;
+    let resolution = install_project(&project_root, None, allow_plugins).await?;
 
-    let program = env::var_os(MIMIUM_CLI_ENV).unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into());
-    Command::new(&program)
-        .args(mimium_args)
-        .arg(&source)
-        .env(MIMIUM_LIB_PATH_ENV, library_path(&project_root)?)
-        .status()
-        .map_err(|source| {
-            let program = program.to_string_lossy().into_owned();
-            match source.kind() {
-                ErrorKind::NotFound => PlayError::MimiumNotFound { program },
-                _ => PlayError::Run { program, source },
-            }
-        })
+    let mimium = Mimium::select();
+    let own = own_plugin(&project_root, &manifest, &mimium)?;
+    require_permission(own.as_slice(), allow_plugins)?;
+    let plugins: Vec<(&str, &Path)> = resolution
+        .iter()
+        .filter_map(|(name, package)| Some((name.as_str(), package.plugin.as_deref()?)))
+        .chain(
+            own.iter()
+                .map(|plugin| (manifest.name.as_str(), plugin.file.as_path())),
+        )
+        .collect();
+    let plugin_args = if plugins.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            OsString::from("--plugin-dir"),
+            plugin_directory(&plugins)?.into(),
+        ]
+    };
+    let library_path = library_path(&project_root)?;
+    Ok(mimium.run(|command| {
+        command
+            .args(plugin_args)
+            .args(mimium_args)
+            .arg(&source)
+            .env(MIMIUM_LIB_PATH_ENV, library_path)
+    })?)
+}
+
+/// Plugin of the project itself, if it has any
+fn own_plugin(
+    project_root: &Path,
+    manifest: &PackageManifest,
+    mimium: &Mimium,
+) -> Result<Option<UsedPlugin>, PluginError> {
+    let file = local_plugin(
+        project_root,
+        &manifest.name,
+        &manifest.version,
+        manifest.plugin.as_ref(),
+        mimium,
+    )?;
+    Ok(file.map(|file| UsedPlugin {
+        package: format!("{} {} (this project)", manifest.name, manifest.version),
+        file,
+        can_change: true,
+    }))
 }
 
 /// `mmmpm_packages/` followed by the directories the user already configured.

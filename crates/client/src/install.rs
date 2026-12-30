@@ -1,8 +1,9 @@
 //! Installing dependencies into a project
 
 use crate::error::{FileError, FileOperation};
+use crate::plugin::{require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, LOCK_FILE, PACKAGES_DIR};
-use crate::resolve::{resolve, Resolution, ResolveError, ResolvedPackage};
+use crate::resolve::{resolve, PackageSource, Resolution, ResolveError, ResolvedPackage};
 use mmmpm_common::{module_name, PackageLock, LOCK_FORMAT_VERSION};
 use std::fs;
 use std::io;
@@ -16,6 +17,8 @@ pub enum InstallError {
     Project(#[from] ProjectError),
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
     #[error(transparent)]
     File(#[from] FileError),
     #[error("Entry file {} of '{package}' not found", .path.display())]
@@ -34,11 +37,35 @@ pub enum InstallError {
 pub async fn install_project(
     project_root: &Path,
     registry: Option<&str>,
+    allow_plugins: bool,
 ) -> Result<Resolution, InstallError> {
     let manifest = read_manifest(project_root)?;
     let resolution = resolve(project_root, &manifest, registry).await?;
+    allow_plugins_of(&resolution, allow_plugins)?;
     install_resolution(project_root, &resolution)?;
     Ok(resolution)
+}
+
+/// Make sure that the user allows the native plugins of all packages.
+///
+/// `allow` answers the question. Call this before anything in the project changes.
+pub fn allow_plugins_of(resolution: &Resolution, allow: bool) -> Result<(), PluginError> {
+    let plugins: Vec<UsedPlugin> = resolution
+        .values()
+        .filter_map(|package| {
+            package.plugin.as_ref().map(|file| UsedPlugin {
+                package: format!(
+                    "{} {} ({})",
+                    package.manifest.name,
+                    package.manifest.version,
+                    package.location()
+                ),
+                file: file.clone(),
+                can_change: matches!(package.source, PackageSource::Path(_)),
+            })
+        })
+        .collect();
+    require_permission(&plugins, allow)
 }
 
 /// Write the lock file and `mmmpm_packages/` for packages that are already resolved.
@@ -51,8 +78,11 @@ pub fn install_resolution(
 }
 
 /// Handle the install command
-pub async fn handle_install(registry: Option<&str>) -> Result<(), InstallError> {
-    let resolution = install_project(&find_project_root()?, registry).await?;
+pub async fn handle_install(
+    registry: Option<&str>,
+    allow_plugins: bool,
+) -> Result<(), InstallError> {
+    let resolution = install_project(&find_project_root()?, registry, allow_plugins).await?;
     resolution.values().for_each(|p| {
         println!(
             "{} {} ({})",
@@ -140,12 +170,14 @@ fn remove_links(packages_dir: &Path) -> Result<(), FileError> {
         })
 }
 
+/// Create a link to a file.
 #[cfg(unix)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Create a link to a file.
 #[cfg(windows)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(target, link)
 }

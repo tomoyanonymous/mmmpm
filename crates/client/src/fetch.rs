@@ -7,6 +7,8 @@
 use crate::archive::{unpack, ArchiveError};
 use crate::cache::{cache_dir, move_into_place, temporary_directory, CacheError};
 use crate::error::{FileError, FileOperation};
+use crate::mimium::{Mimium, MimiumError};
+use crate::plugin::{select, PluginSystem, UnsupportedSystem};
 use crate::project::{read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError};
 use crate::solve::{solve, Conflict, Index, Requirement, Unsolved};
@@ -52,8 +54,10 @@ pub enum FetchError {
         digest: Digest,
         version: Version,
     },
-    #[error("'{name}' {version} contains a native plugin, which mmmpm cannot install yet")]
-    PluginUnsupported { name: String, version: Version },
+    #[error("The locked version of a package does not support this system. To select another version, change the requirement in {MANIFEST_FILE}, or remove the package from mmmpm.lock")]
+    LockedSystem(#[source] Box<UnsupportedSystem>),
+    #[error("Failed to find out which native plugins mimium can load")]
+    Mimium(#[from] MimiumError),
     #[error("Failed to unpack '{name}' {version}")]
     Unpack {
         name: String,
@@ -92,6 +96,8 @@ pub struct FetchedPackage {
     pub release: Digest,
     /// Digest of the name record that is the owner of the name
     pub owner: Digest,
+    /// Canonical path of the native plugin for this system, if the package has plugins
+    pub plugin: Option<PathBuf>,
 }
 
 /// Release that can be installed, with the owner to pin
@@ -101,6 +107,8 @@ struct KnownRelease {
     owner: Digest,
     envelope: Envelope,
     release: Release,
+    /// Native plugin for this system
+    plugin: Option<Artifact>,
 }
 
 /// Name whose records are verified
@@ -119,6 +127,7 @@ pub async fn fetch(
     lock: &PackageLock,
     requirements: &[Requirement],
     reserved: BTreeMap<String, String>,
+    mimium: &Mimium,
 ) -> Result<BTreeMap<String, FetchedPackage>, FetchError> {
     let mut index = Index {
         reserved,
@@ -147,11 +156,23 @@ pub async fn fetch(
             }
             Err(Unsolved::MissingRelease(name, version)) => {
                 let known = load_release(registry, lock, names.get(&name), &name, &version).await?;
+                let locked = index.locked.get(&name) == Some(&version);
                 let key = (name, version);
-                index
-                    .dependencies
-                    .insert(key.clone(), known.release.dependencies.clone());
-                releases.insert(key, known);
+                match host_plugin(&known.release, mimium)? {
+                    Ok(plugin) => {
+                        index
+                            .dependencies
+                            .insert(key.clone(), known.release.dependencies.clone());
+                        releases.insert(key, KnownRelease { plugin, ..known });
+                    }
+                    // Everyone who uses the lock file gets the same versions, or none.
+                    Err(unsupported) if locked => {
+                        return Err(FetchError::LockedSystem(unsupported))
+                    }
+                    Err(unsupported) => {
+                        index.unsupported.insert(key, unsupported);
+                    }
+                }
             }
         }
     };
@@ -164,6 +185,30 @@ pub async fn fetch(
         }
     }
     Ok(packages)
+}
+
+/// Plugin of a release for this system. Asks mimium only if the release has plugins.
+fn host_plugin(
+    release: &Release,
+    mimium: &Mimium,
+) -> Result<Result<Option<Artifact>, Box<UnsupportedSystem>>, MimiumError> {
+    let plugins: Vec<(PluginSystem, Artifact)> = release
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == ArtifactKind::Plugin)
+        .filter_map(|artifact| {
+            let system = PluginSystem {
+                target: artifact.target.clone()?,
+                abi: artifact.abi.clone()?,
+            };
+            Some((system, artifact.clone()))
+        })
+        .collect();
+    if plugins.is_empty() {
+        return Ok(Ok(None));
+    }
+    let host = PluginSystem::host(mimium)?;
+    Ok(select(&release.name, &release.version, &host, plugins).map(Some))
 }
 
 async fn load_name(
@@ -244,6 +289,7 @@ async fn load_release(
         owner,
         envelope,
         release: verified.release().clone(),
+        plugin: None,
     })
 }
 
@@ -279,21 +325,14 @@ fn read_cached_release(digest: &Digest) -> Result<Option<Envelope>, CacheError> 
 
 /// Package of a verified release, downloaded unless it is already in the cache.
 async fn install(registry: &Registry, known: KnownRelease) -> Result<FetchedPackage, FetchError> {
-    let release = &known.release;
-    if release
-        .artifacts
-        .iter()
-        .any(|artifact| artifact.kind == ArtifactKind::Plugin)
-    {
-        return Err(FetchError::PluginUnsupported {
-            name: release.name.clone(),
-            version: release.version.clone(),
-        });
-    }
     let target = package_dir(&known.digest)?;
     if !target.is_dir() {
         download(registry, &known, &target).await?;
     }
+    let plugin = match &known.plugin {
+        Some(artifact) => Some(install_plugin(registry, &known.release.name, artifact).await?),
+        None => None,
+    };
     let files = target.join(FILES_DIR);
     let root = files
         .canonicalize()
@@ -303,7 +342,32 @@ async fn install(registry: &Registry, known: KnownRelease) -> Result<FetchedPack
         root,
         release: known.digest,
         owner: known.owner,
+        plugin,
     })
+}
+
+/// Plugin of a verified release, downloaded unless it is already in the cache.
+///
+/// It is stored apart from the package, which is the same on all systems.
+async fn install_plugin(
+    registry: &Registry,
+    name: &str,
+    artifact: &Artifact,
+) -> Result<PathBuf, FetchError> {
+    let directory = cache_dir()?.join("plugins");
+    // mimium only loads files with the extension of the system.
+    let extension = std::env::consts::DLL_EXTENSION;
+    let target = directory.join(format!("{}.{extension}", artifact.digest.hex()));
+    if !target.is_file() {
+        eprintln!("Downloading the native plugin of {name}");
+        let temporary = temporary_directory(&directory)?;
+        let complete = temporary.path().join("plugin");
+        registry.download(artifact, &complete).await?;
+        move_into_place(&complete, &target)?;
+    }
+    Ok(target
+        .canonicalize()
+        .map_err(FileError::at(FileOperation::Read, &target))?)
 }
 
 async fn download(

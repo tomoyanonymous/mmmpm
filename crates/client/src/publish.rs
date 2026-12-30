@@ -3,6 +3,7 @@
 use crate::archive::{ArchiveError, PackageFile, PackageFiles};
 use crate::error::{FileError, FileOperation};
 use crate::key::{author_public_key, author_signing_key, KeyError};
+use crate::plugin::{built_plugins, check_plugin, known_targets, BuiltPlugin, PluginError};
 use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
@@ -37,6 +38,8 @@ pub enum PublishError {
     UnregisteredDependency { name: String, registry: String },
     #[error("The entry file '{0}' is not among the published files. It has to exist, and must not be hidden, ignored by git, or an asset")]
     EntryMissing(String),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
     #[error(transparent)]
     Archive(#[from] ArchiveError),
     #[error(transparent)]
@@ -75,7 +78,12 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let dependencies = registry_dependencies(&manifest)?;
     let registry = Registry::select(registry)?;
 
-    let files = PackageFiles::collect(&root, &manifest.assets)?;
+    let built = match &manifest.plugin {
+        Some(config) => built_plugins(&root, config)?,
+        None => Vec::new(),
+    };
+    let plugin_paths: Vec<&str> = built.iter().map(|plugin| plugin.path.as_str()).collect();
+    let files = PackageFiles::collect(&root, &manifest.assets)?.without(&plugin_paths);
     check_required_files(&manifest, &files)?;
     let archive = files.pack()?;
     let package = artifact(ArtifactKind::Package, archive.path(), None)?;
@@ -84,10 +92,20 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         .iter()
         .map(|file| artifact(ArtifactKind::Asset, &file.source, Some(file)))
         .collect::<Result<Vec<_>, _>>()?;
+    let abi = manifest.plugin.as_ref().map(|config| config.abi.as_str());
+    let plugins = built
+        .iter()
+        .map(|plugin| plugin_artifact(plugin, abi))
+        .collect::<Result<Vec<_>, _>>()?;
     print_summary(&manifest, &files, &package, &assets);
+    print_plugins(abi, &built, &plugins);
     let sources = std::iter::once(archive.path())
-        .chain(files.assets.iter().map(|file| file.source.as_path()));
-    let artifacts: Vec<Artifact> = std::iter::once(package).chain(assets).collect();
+        .chain(files.assets.iter().map(|file| file.source.as_path()))
+        .chain(built.iter().map(|plugin| plugin.file.as_path()));
+    let artifacts: Vec<Artifact> = std::iter::once(package)
+        .chain(assets)
+        .chain(plugins)
+        .collect();
     let uploads = uploads(&artifacts, sources);
     let draft = Release {
         schema_version: ReleaseVersion::V1,
@@ -285,6 +303,21 @@ fn artifact(
     })
 }
 
+/// Artifact of a native plugin, after checking the file
+fn plugin_artifact(plugin: &BuiltPlugin, abi: Option<&str>) -> Result<Artifact, PublishError> {
+    check_plugin(&plugin.file, plugin.target)?;
+    let (digest, size) = digest_of_file(&plugin.file)?;
+    Ok(Artifact {
+        kind: ArtifactKind::Plugin,
+        digest,
+        size,
+        media_type: "application/octet-stream".to_string(),
+        path: None,
+        target: Some(plugin.target.to_string()),
+        abi: abi.map(str::to_string),
+    })
+}
+
 fn digest_of_file(path: &Path) -> Result<(Digest, u64), FileError> {
     let read = || {
         let mut file = File::open(path)?;
@@ -356,6 +389,24 @@ fn print_summary(
     }
     if manifest.author_email.is_some() {
         println!("Note: 'author_email' in {MANIFEST_FILE} will be public");
+    }
+}
+
+/// List the plugins, and the systems without one, because a release cannot get more plugins later.
+fn print_plugins(abi: Option<&str>, built: &[BuiltPlugin], artifacts: &[Artifact]) {
+    let Some(abi) = abi else { return };
+    println!("Native plugins with the plugin ABI '{abi}':");
+    built.iter().zip(artifacts).for_each(|(plugin, artifact)| {
+        println!(
+            "  {} ({} bytes, {})",
+            plugin.target, artifact.size, plugin.path
+        )
+    });
+    let missing: Vec<&str> = known_targets()
+        .filter(|target| !built.iter().any(|plugin| plugin.target == *target))
+        .collect();
+    if !missing.is_empty() {
+        println!("  none for {}", missing.join(", "));
     }
 }
 

@@ -6,9 +6,63 @@
 #[cfg(unix)]
 pub mod registry;
 
+use mmmpm_client::plugin::HOST_TARGET;
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+/// Compile a small library that exports `functions`.
+#[cfg(unix)]
+pub fn build_plugin(path: &Path, functions: &[&str]) {
+    let source = path.with_extension("c");
+    let code: String = functions
+        .iter()
+        .map(|function| format!("const char *{function}(void) {{ return \"1\"; }}\n"))
+        .collect();
+    write(source.clone(), &code);
+    // Keeps the file within the limits of the test registry
+    let small: &[&str] = if cfg!(target_os = "linux") {
+        &["-nostdlib", "-s", "-Wl,-z,noseparate-code"]
+    } else {
+        &[]
+    };
+    let status = Command::new("cc")
+        .arg("-shared")
+        .args(small)
+        .arg("-o")
+        .args([path, &source])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::remove_file(source).unwrap();
+}
+
+/// Declare the plugin library `synth` in the manifest of a package.
+pub fn declare_plugin(package: &Path, abi: &str) {
+    let path = package.join("mmmpm.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    let table = format!("\n[plugin]\nname = \"synth\"\nabi = \"{abi}\"\n");
+    fs::write(path, manifest + &table).unwrap();
+}
+
+/// Place of the plugin library `synth` for this system in a package.
+pub fn plugin_file(package: &Path) -> PathBuf {
+    let directory = package.join("plugins").join(HOST_TARGET);
+    fs::create_dir_all(&directory).unwrap();
+    directory.join(format!("{DLL_PREFIX}synth{DLL_SUFFIX}"))
+}
+
+/// Write a program that prints its arguments, and `abi` when it is asked for the plugin ABI.
+#[cfg(unix)]
+pub fn fake_mimium(path: &Path, abi: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --print-plugin-abi ]; then echo '{abi}'; else echo \"$*\"; fi\n"
+    );
+    write(path.to_path_buf(), &script);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 pub fn write(path: PathBuf, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();

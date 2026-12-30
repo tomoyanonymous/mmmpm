@@ -1,13 +1,14 @@
 //! Commands for the key that signs the packages of an author
 
 use crate::error::error_chain;
+use crate::prompt;
 use ed25519_dalek::SigningKey;
 use mmmpm_common::crypto::PublicKey;
 use mmmpm_signer::keychain::{self, KeychainError};
 use mmmpm_signer::keystore::{self, KeyStoreError};
 use std::cell::Cell;
 use std::env;
-use std::io::{self, IsTerminal, Write};
+use std::io;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -132,21 +133,14 @@ fn given_passphrase() -> Result<String, KeyError> {
 
 /// Whether the author entered the passphrase, and can also answer a question
 fn can_ask() -> bool {
-    env::var_os(KEY_PASSPHRASE_ENV).is_none() && io::stdin().is_terminal()
+    env::var_os(KEY_PASSPHRASE_ENV).is_none() && prompt::can_ask()
 }
 
 /// Ask whether the keychain should keep the passphrase. The key exists already, so a keychain
 /// that fails is not an error.
 fn offer_keychain(public_key: &PublicKey, passphrase: &str) -> Result<(), KeyError> {
-    print!("Keep the passphrase in the keychain of your system? Other programs that you run may then be able to read it. [y/N] ");
-    io::stdout().flush().map_err(KeyError::Prompt)?;
-    let answer = io::stdin()
-        .lines()
-        .next()
-        .transpose()
-        .map_err(KeyError::Prompt)?
-        .unwrap_or_default();
-    if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+    let question = "Keep the passphrase in the keychain of your system? Other programs that you run may then be able to read it.";
+    if prompt::confirm(question).map_err(KeyError::Prompt)? {
         if let Err(error) = keychain::set(public_key, passphrase) {
             eprintln!(
                 "The keychain cannot be used: {}. mmmpm will ask for the passphrase",

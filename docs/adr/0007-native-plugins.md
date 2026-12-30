@@ -1,6 +1,6 @@
 # ADR-0007: Packages with native plugins
 
-- Status: Accepted. Not implemented yet.
+- Status: Accepted. Implemented, except for the template of a workflow.
 - Date: 2026-12-28
 
 ## Context
@@ -39,18 +39,30 @@ A package that only needs a plugin included in mimium, such as `mimium-midi`, do
 
 mimium-rs defines the identifier, exports it from each plugin, and refuses to load a plugin with another one. `mimium-cli` prints it, so that mmmpm can ask for it.
 
-At first, the identifier consists of the exact versions of mimium and of the Rust compiler. When plugins use only `repr(C)` types and function tables, it becomes a number that changes only with the interface. mmmpm treats it as opaque text, so this needs no change of the format.
+At first, the identifier consisted of the exact versions of mimium and of the Rust compiler. Now that plugins use only `repr(C)` types and function tables, [mimium-rs#225](https://github.com/mimium-org/mimium-rs/pull/225) makes it a number that changes only with the interface. mmmpm treats it as opaque text, so this needs no change of the format.
 
 ### Client
 
 - mmmpm selects the highest version in the required range that has a plugin for the system and the ABI. If there is none, it stops with an error that names both, and lists the systems that the package supports.
 - `mmmpm.lock` records the release, not the plugin file, so it stays the same on all systems. If the locked release has no matching plugin, mmmpm stops instead of choosing another version.
-- A plugin runs with all rights of the user. mmmpm asks before it installs a package with a plugin for the first time.
-- `mmmpm play` tells `mimium-cli` which plugins to load. mimium-rs needs an option for that, because it currently loads everything in one directory.
+- A plugin runs with all rights of the user. mmmpm asks before it uses a plugin file for the first time, and remembers the answer for the path of the file. The path of a plugin from a registry contains its digest, so mmmpm asks again when an update changes the plugin. In local directories, the file can change without a new question, as for a program that a developer builds. The question says so. Trusting the owner of a name instead would need fewer answers. But `mmmpm.lock` states the owner, and it can come from a stranger together with a project.
+- `mmmpm play` tells `mimium-cli` which plugins to load, with the option `--plugin-dir` ([mimium-rs#226](https://github.com/mimium-org/mimium-rs/pull/226)). mimium loads all plugins in this directory, so mmmpm creates one with links to exactly the plugins that the project uses and the user allowed. It is in the cache of mmmpm, because a directory in the project could contain other files from a stranger.
+- Packages in local directories and git repositories can have plugins as well. mmmpm then uses the library for the system in the directory that their `mmmpm.toml` states.
 
 ### Publishing
 
-`mmmpm publish` takes built plugin files, together with the `target` and `abi` of each. It does not matter where they were built: on the author's computers, by cross-compiling, or in any CI service. mmmpm and the registry do not depend on GitHub.
+`mmmpm publish` takes built plugin files. `mmmpm.toml` states the name of the library, its ABI, and a directory with the placeholder `{target}`:
+
+```toml
+[plugin]
+name = "my_synth_plugin"
+abi = "1"
+dir = "target/{target}/release"
+```
+
+The file name follows from the name and the system, so mmmpm looks for the library of every system that it knows, and publishes those that exist. Authors do not have to list the systems. The release still has one artifact for each, as above. A forgotten system cannot be added later, so mmmpm prints the systems without a plugin, and stops at a directory with an unknown target.
+
+Because a release is permanent, mmmpm checks that each file is a shared library for its `target`, and that it exports the functions that mimium needs in every plugin. It does not check the ABI identifier itself, which would need running the plugin. It does not matter where they were built: on the author's computers, by cross-compiling, or in any CI service. mmmpm and the registry do not depend on GitHub.
 
 By default, authors sign and publish on their own computer:
 
@@ -73,7 +85,7 @@ Prebuilt files selected by system are common: [ChuMP](https://mail.gewang.com/pu
 
 ## Consequences
 
-- Until the ABI is stable, each release of mimium needs a new build of every plugin. A published version cannot get more files, so this also needs a new version of the package.
+- When the ABI changes, every plugin needs a new build. A published version cannot get more files, so this also needs a new version of the package.
 - All plugin files have to be ready before the release is published.
 - A package runs only on the systems for which its author built the plugin, and authors often cannot test all of them.
 - Users have to trust the author that a plugin file belongs to its source.
