@@ -169,12 +169,14 @@ fn remove_links(packages_dir: &Path) -> Result<(), FileError> {
         })
 }
 
+/// Create a link to a file.
 #[cfg(unix)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Create a link to a file.
 #[cfg(windows)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(target, link)
 }

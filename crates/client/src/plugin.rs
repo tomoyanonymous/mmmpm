@@ -4,11 +4,14 @@
 //! It runs with all rights of the user, so mmmpm asks before it uses a file for the first time.
 //! See ADR-0007.
 
+use crate::cache::{cache_dir, move_into_place, temporary_directory, CacheError};
 use crate::error::{FileError, FileOperation};
+use crate::install::symlink_file;
 use crate::mimium::{Mimium, MimiumError};
 use crate::prompt::{can_ask, confirm};
+use mmmpm_common::crypto::Digest;
 use mmmpm_common::path::{validate_package_path, PackagePathError};
-use mmmpm_common::PluginFile;
+use mmmpm_common::{module_name, PluginFile};
 use object::read::NameOrOrdinal;
 use object::{Architecture, BinaryFormat, Object, ObjectKind};
 use semver::Version;
@@ -134,6 +137,8 @@ pub enum PluginError {
     Prompt(#[source] io::Error),
     #[error("Could not determine home directory")]
     HomeDirectory,
+    #[error(transparent)]
+    Cache(#[from] CacheError),
     #[error(transparent)]
     File(#[from] FileError),
     #[error("Failed to parse {}", .path.display())]
@@ -304,6 +309,45 @@ pub fn require_permission(plugins: &[UsedPlugin], allow: bool) -> Result<(), Plu
         .chain(new.into_iter().map(key))
         .collect();
     write_allowed(&store, &allowed)
+}
+
+/// Directory with links to exactly these plugins, each with the name of its package.
+///
+/// mimium loads everything in it. It is therefore in the cache and not in the project, which can
+/// come from a stranger together with other files. Its name depends on the content, so projects
+/// that play at the same time do not change the directory of each other.
+pub fn plugin_directory(plugins: &[(&str, &Path)]) -> Result<PathBuf, PluginError> {
+    let links: Vec<(String, &Path)> = plugins
+        .iter()
+        .map(|(package, file)| {
+            // mimium only loads files with this prefix and with the extension of the system.
+            let extension = std::env::consts::DLL_EXTENSION;
+            let name = format!("libmimium_{}.{extension}", module_name(package));
+            (name, *file)
+        })
+        .collect();
+    let content = links.iter().fold(Vec::new(), |mut content, (name, file)| {
+        [name.as_bytes(), file.as_os_str().as_encoded_bytes()]
+            .iter()
+            .for_each(|part| {
+                content.extend_from_slice(part);
+                content.push(0);
+            });
+        content
+    });
+    let parent = cache_dir()?.join("plugin-sets");
+    let target = parent.join(Digest::of(&content).hex());
+    if !target.is_dir() {
+        let temporary = temporary_directory(&parent)?;
+        let complete = temporary.path().join("plugins");
+        fs::create_dir(&complete).map_err(FileError::at(FileOperation::Create, &complete))?;
+        links.iter().try_for_each(|(name, file)| {
+            let link = complete.join(name);
+            symlink_file(file, &link).map_err(FileError::at(FileOperation::Create, &link))
+        })?;
+        move_into_place(&complete, &target)?;
+    }
+    Ok(target)
 }
 
 fn read_allowed(store: &Path) -> Result<BTreeSet<String>, PluginError> {

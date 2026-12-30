@@ -7,8 +7,9 @@ mod common;
 
 use common::{add_plugins, build_plugin, fake_mimium, mmmpm, package, stderr_of_failure, write};
 use mmmpm_client::plugin::HOST_TARGET;
+use std::env::consts::DLL_EXTENSION;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use tempfile::TempDir;
 
@@ -22,6 +23,25 @@ fn run(workspace: &Path, directory: &str, args: &[&str]) -> Output {
         .each_ref()
         .map(|(name, path)| (*name, path.to_str().unwrap()));
     mmmpm(&workspace.join(directory), args, &envs)
+}
+
+/// Name without extension and target of each file in the directory that mimium was told to load.
+fn played_plugins(arguments: &str) -> Vec<(String, PathBuf)> {
+    let directory = arguments
+        .strip_prefix("--plugin-dir ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap();
+    let mut plugins: Vec<(String, PathBuf)> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|link| {
+            assert_eq!(link.extension(), Some(DLL_EXTENSION.as_ref()));
+            let name = link.file_stem().unwrap().to_str().unwrap().to_string();
+            (name, link.canonicalize().unwrap())
+        })
+        .collect();
+    plugins.sort();
+    plugins
 }
 
 fn stdout(output: Output) -> String {
@@ -60,20 +80,22 @@ fn plugins_of_the_project_and_its_packages_are_played() {
 
     // The answer is remembered, but not for another plugin.
     let source = format!("{}/app/app.mmm", workspace.display());
-    let synth = format!("--plugin {}/synth/build/synth.so", workspace.display());
+    let synth = (
+        "libmimium_synth".to_string(),
+        workspace.join("synth/build/synth.so"),
+    );
     let played = stdout(run(&workspace, "app", &["play", "--", "--no-gui"]));
-    assert_eq!(played, format!("{synth} --no-gui {source}\n"));
+    assert!(
+        played.ends_with(&format!(" --no-gui {source}\n")),
+        "{played}"
+    );
+    assert_eq!(played_plugins(&played), std::slice::from_ref(&synth));
     add_plugins(&workspace.join("app"), &[(HOST_TARGET, "1", "app.so")]);
     let error = stderr_of_failure(run(&workspace, "app", &["play"]));
     assert!(error.contains("app 0.1.0 (this project)"), "{error}");
     let played = stdout(run(&workspace, "app", &["play", "--allow-plugins"]));
-    assert_eq!(
-        played,
-        format!(
-            "{synth} --plugin {}/app/app.so {source}\n",
-            workspace.display()
-        )
-    );
+    let app = ("libmimium_app".to_string(), workspace.join("app/app.so"));
+    assert_eq!(played_plugins(&played), [app, synth]);
 }
 
 #[test]
@@ -129,7 +151,6 @@ mod with_registry {
     use super::common::registry::TestRegistry;
     use super::common::set_version;
     use super::*;
-    use std::path::PathBuf;
 
     /// Publish a version of `my-synth` with a plugin for each ABI, which is the same file.
     fn publish(registry: &TestRegistry, version: &str, abis: &[&str]) {
@@ -197,8 +218,11 @@ mod with_registry {
         // Everything is in the cache now.
         registry.stop();
         let played = run(&registry, "app", &["play"]);
-        let plugin = PathBuf::from(played.split(' ').nth(1).unwrap());
-        assert!(played.starts_with("--plugin "), "{played}");
+        let plugins = played_plugins(&played);
+        let [(name, plugin)] = plugins.as_slice() else {
+            panic!("{plugins:?}");
+        };
+        assert_eq!(name, "libmimium_my_synth");
         assert_eq!(
             fs::read(plugin).unwrap(),
             fs::read(registry.root().join("synth/synth.so")).unwrap()

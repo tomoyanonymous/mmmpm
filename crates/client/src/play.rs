@@ -2,11 +2,11 @@
 
 use crate::install::{install_project, InstallError};
 use crate::mimium::{Mimium, MimiumError};
-use crate::plugin::{local_plugin, require_permission, PluginError, UsedPlugin};
+use crate::plugin::{local_plugin, plugin_directory, require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, PACKAGES_DIR};
 use mmmpm_common::PackageManifest;
 use std::env::{self, JoinPathsError};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use thiserror::Error;
@@ -54,15 +54,26 @@ pub async fn handle_play(
     let mimium = Mimium::select();
     let own = own_plugin(&project_root, &manifest, &mimium)?;
     require_permission(own.as_slice(), allow_plugins)?;
-    let plugins = resolution
-        .values()
-        .filter_map(|package| package.plugin.as_deref())
-        .chain(own.iter().map(|plugin| plugin.file.as_path()))
-        .flat_map(|file| [OsStr::new("--plugin"), file.as_os_str()]);
+    let plugins: Vec<(&str, &Path)> = resolution
+        .iter()
+        .filter_map(|(name, package)| Some((name.as_str(), package.plugin.as_deref()?)))
+        .chain(
+            own.iter()
+                .map(|plugin| (manifest.name.as_str(), plugin.file.as_path())),
+        )
+        .collect();
+    let plugin_args = if plugins.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            OsString::from("--plugin-dir"),
+            plugin_directory(&plugins)?.into(),
+        ]
+    };
     let library_path = library_path(&project_root)?;
     Ok(mimium.run(|command| {
         command
-            .args(plugins)
+            .args(plugin_args)
             .args(mimium_args)
             .arg(&source)
             .env(MIMIUM_LIB_PATH_ENV, library_path)
