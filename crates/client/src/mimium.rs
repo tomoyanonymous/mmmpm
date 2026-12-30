@@ -1,10 +1,12 @@
 //! The mimium executable
 
+use crate::mimium_install::{InstalledMimium, NOT_INSTALLED_CODE};
 use semver::{Prerelease, Version, VersionReq};
 use std::cell::OnceCell;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use thiserror::Error;
 
@@ -16,7 +18,9 @@ const DEFAULT_MIMIUM_CLI: &str = "mimium-cli";
 /// Failure to use mimium
 #[derive(Debug, Error)]
 pub enum MimiumError {
-    #[error("{program} not found. Install mimium (https://mimium.org) or set {MIMIUM_CLI_ENV}")]
+    #[error(
+        "{program} not found. Install mimium with 'mmmpm mimium install' or set {MIMIUM_CLI_ENV}"
+    )]
     NotFound { program: String },
     #[error("Failed to run {program}")]
     Run { program: String, source: io::Error },
@@ -52,21 +56,35 @@ pub struct Mimium {
     program: OsString,
     /// Whether the user selected the executable
     is_selected: bool,
+    /// Standard library, if mimium does not find it by itself
+    library: Option<PathBuf>,
     plugin_abi: OnceCell<String>,
     /// `None` inside if mimium is not installed
     version: OnceCell<Option<Version>>,
 }
 
 impl Mimium {
-    /// Executable that the user selected, or the one in `PATH`.
+    /// Executable that the user selected, or else the one that mmmpm installed, or else the one in
+    /// `PATH`.
     pub fn select() -> Self {
         let selected = env::var_os(MIMIUM_CLI_ENV);
+        let is_selected = selected.is_some();
+        let installed = InstalledMimium::find().filter(|_| !is_selected);
+        let library = installed.as_ref().map(InstalledMimium::library);
         Self {
-            is_selected: selected.is_some(),
-            program: selected.unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into()),
+            is_selected,
+            program: selected
+                .or_else(|| installed.map(|installed| installed.program().into()))
+                .unwrap_or_else(|| DEFAULT_MIMIUM_CLI.into()),
+            library,
             plugin_abi: OnceCell::new(),
             version: OnceCell::new(),
         }
+    }
+
+    /// Directory of the standard library that has to be in `MIMIUM_LIB_PATH`.
+    pub fn library(&self) -> Option<&Path> {
+        self.library.as_deref()
     }
 
     /// Identifier of the plugins that this version of mimium can load.
@@ -101,6 +119,12 @@ impl Mimium {
         let version = match Command::new(&self.program).arg("--version").output() {
             Err(error) if !self.is_selected && is_not_installed(&error) => None,
             Err(error) => return Err(self.failed(error)),
+            // `mimium-cli` in `PATH` can be mmmpm itself, which has not installed mimium.
+            Ok(output)
+                if !self.is_selected && output.status.code() == Some(NOT_INSTALLED_CODE.into()) =>
+            {
+                None
+            }
             Ok(output) => {
                 let version = Some(&output)
                     .filter(|output| output.status.success())

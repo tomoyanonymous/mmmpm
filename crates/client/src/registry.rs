@@ -3,6 +3,7 @@
 //! The registry is not trusted: signatures and digests are verified here again.
 
 use crate::error::{FileError, FileOperation};
+use crate::http::{http_client, HttpClientError};
 use bytes::Bytes;
 use futures_util::{stream, Stream, TryFutureExt, TryStreamExt};
 use mmmpm_common::api::{ApiError, Limits, Published, Work};
@@ -35,8 +36,8 @@ pub enum RegistryError {
     // The URL is left out, so that the password does not get into a log.
     #[error("The URL of a registry must not contain a user name or a password, because it is written to mmmpm.lock and to signed records")]
     Credentials,
-    #[error("Failed to prepare secure connections. The certificates of your system may be missing, which most Linux systems have in the package ca-certificates")]
-    Client(#[source] reqwest::Error),
+    #[error(transparent)]
+    Client(#[from] HttpClientError),
     #[error("Failed to reach the registry {registry}")]
     Request {
         registry: String,
@@ -106,7 +107,7 @@ impl Registry {
         }
         Ok(Self {
             url: url.trim_end_matches('/').to_string(),
-            client: Client::builder().build().map_err(RegistryError::Client)?,
+            client: http_client()?,
         })
     }
 

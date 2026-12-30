@@ -42,7 +42,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: installers-to-check
-          path: target/distrib/mmmpm-installer.*
+          path: |
+            target/distrib/mmmpm-installer.*
+            target/distrib/install.*
           if-no-files-found: error
 
   install:
@@ -67,7 +69,12 @@ jobs:
           pattern: artifacts-build-local-*
           path: release
           merge-multiple: true
-      - name: Install and run mmmpm
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+      - name: Install and run mmmpm and mimium
         shell: bash
         env:
           VERSION: ${{ fromJson(inputs.plan).releases[0].app_version }}

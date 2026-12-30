@@ -216,6 +216,7 @@ Commands:
 - `mmmpm install [--registry <url>]` (dependencies of the current project)
 - `mmmpm update [<package-name>...]` (newer versions within the requirements, and moved git tags)
 - `mmmpm play [file] [-- <mimium-cli options>]`
+- `mmmpm mimium install [<version>]` (newest version without an argument)
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm key new | show | remember | forget`
 - `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question

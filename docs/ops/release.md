@@ -2,6 +2,8 @@
 
 A release contains archives of `mmmpm` for all systems for which mimium has releases, and the installers in the README. [dist](https://axodotdev.github.io/cargo-dist) builds them in [release.yml](../../.github/workflows/release.yml). The server is not part of it.
 
+`install.sh` and `install.ps1` in [installer](../../installer) are for users. They run `mmmpm-installer.sh` or `mmmpm-installer.ps1`, which dist generates, and then `mmmpm mimium install`. mimium is not in the archives, so that both can be released independently. mmmpm finds its releases by the names of their archives, `mimium-v<version>-<target>.zip`, and by the files inside.
+
 ## Publish a release
 
 The repository has to be public, because the installers download the files without signing in.
@@ -10,7 +12,7 @@ The repository has to be public, because the installers download the files witho
 2. Open "Release" on the "Actions" page of the repository, and select "Run workflow" on `main`. The tag `dry-run` builds and checks everything without publishing it.
 3. Run it again with the tag `v<version>`, such as `v0.1.0`. The tag has to match `Cargo.toml`. The workflow creates the tag and the GitHub release. A version such as `0.1.0-rc.1` becomes a prerelease, which the commands in the README do not install.
 
-Before anything is published, [check-installers.yml](../../.github/workflows/check-installers.yml) installs the files on every system and runs `mmmpm`. Do not replace the files of a published release. Publish a new version instead.
+Before anything is published, [check-installers.yml](../../.github/workflows/check-installers.yml) installs the files on every system together with the newest release of mimium, and plays a package. Do not replace the files of a published release. Publish a new version instead.
 
 ## Change the configuration
 

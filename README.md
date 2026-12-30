@@ -18,20 +18,27 @@ There is no release yet, so the commands for the installers do not work until th
 On Linux (x86_64) and macOS (Apple silicon):
 
 ```bash
-curl -LsSf https://github.com/tomoyanonymous/mmmpm/releases/latest/download/mmmpm-installer.sh | sh
+curl -LsSf https://github.com/tomoyanonymous/mmmpm/releases/latest/download/install.sh | sh
 ```
 
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/tomoyanonymous/mmmpm/releases/latest/download/mmmpm-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/tomoyanonymous/mmmpm/releases/latest/download/install.ps1 | iex"
 ```
 
-This installs `mmmpm` into `~/.local/bin` and adds the directory to your `PATH`. `MMMPM_NO_MODIFY_PATH=1` leaves `PATH` as it is, and `XDG_BIN_HOME` selects another directory. On Linux, mmmpm needs glibc 2.35 or newer, as in Ubuntu 22.04.
+This installs `mmmpm` and the newest release of [mimium](https://mimium.org). `mmmpm` and `mimium-cli` go into `~/.local/bin`, which is added to your `PATH`. `MMMPM_NO_MODIFY_PATH=1` leaves `PATH` as it is, and `XDG_BIN_HOME` selects another directory. On Linux, you need glibc 2.35 or newer, as in Ubuntu 22.04, and the ALSA library, which is in the package `libasound2` or `alsa-lib`.
 
-To update mmmpm, run the same command again. To uninstall it, delete `mmmpm` from that directory. The [releases](https://github.com/tomoyanonymous/mmmpm/releases) also have the archives, for an installation without the script.
+To update both, run the same command again. To use a certain version of mimium, run `mmmpm mimium install`:
 
-To play projects, also install [mimium](https://mimium.org).
+```bash
+mmmpm mimium install          # the newest version
+mmmpm mimium install 4.2.0    # this version
+```
+
+mimium is in `~/.mmmpm/mimium`, with one directory for each version. The command `mimium-cli` runs the one that you installed last, together with its standard library. If you already have another `mimium-cli`, the order of the directories in your `PATH` decides which one your shell runs. The editor extension for mimium still downloads its own copy.
+
+If you only want `mmmpm`, use `mmmpm-installer.sh` or `mmmpm-installer.ps1` instead of `install.sh` or `install.ps1` in the commands above. The [releases](https://github.com/tomoyanonymous/mmmpm/releases) also have the archives. To uninstall, delete `mmmpm` and `mimium-cli` from `~/.local/bin`, and the directory `~/.mmmpm/mimium`. The rest of `~/.mmmpm` contains your key, so do not delete it.
 
 #### Build from source
 This works on other systems too, and needs [Rust](https://rustup.rs) and a C compiler. In a copy of this repository:
@@ -39,6 +46,8 @@ This works on other systems too, and needs [Rust](https://rustup.rs) and a C com
 ```bash
 cargo install --path ./crates/client --locked
 ```
+
+`mmmpm mimium install` then installs mimium for `mmmpm play`. For the command `mimium-cli`, add a link with this name to `mmmpm`.
 
 ### Initialize a package
 Create a new mmmpm package in the current directory:
@@ -143,7 +152,7 @@ mmmpm play sketch.mmm         # play another file
 mmmpm play -- --backend vm    # pass options to mimium-cli
 ```
 
-This installs the dependencies and starts `mimium-cli` with `mmmpm_packages/` in `MIMIUM_LIB_PATH`. Set `MMMPM_MIMIUM_CLI` to use another mimium executable.
+This installs the dependencies and starts `mimium-cli` with `mmmpm_packages/` in `MIMIUM_LIB_PATH`. It uses the mimium that mmmpm installed, or else `mimium-cli` in your `PATH`. Set `MMMPM_MIMIUM_CLI` to use another mimium executable.
 
 ### Use a package in mimium code
 Refer to a package by its name, with hyphens replaced by underscores:
