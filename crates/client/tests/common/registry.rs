@@ -3,7 +3,7 @@
 use super::mmmpm;
 use actix_web::{web, App, HttpServer};
 use migration::{Migrator, MigratorTrait};
-use mmmpm_server::{configure, Limits, Protection, Registry, Storage, Turnstile};
+use mmmpm_server::{configure, Limits, Policy, Protection, Registry, Storage, Turnstile};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database};
 use serde::de::DeserializeOwned;
 use std::net::TcpListener;
@@ -12,6 +12,9 @@ use std::process::Output;
 use std::sync::mpsc;
 use std::thread;
 use tempfile::TempDir;
+
+/// Policy of a registry with confirmation
+pub const POLICY: &str = "Be nice";
 
 const LIMITS: Limits = Limits {
     package: 10_000,
@@ -39,6 +42,7 @@ impl TestRegistry {
                     .unwrap()
                     .with_verify_url(format!("{url}/verify")),
             ),
+            policy: Some(Policy::new("1", POLICY)),
             ..Protection::default()
         })
     }

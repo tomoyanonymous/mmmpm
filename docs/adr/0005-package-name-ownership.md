@@ -55,6 +55,6 @@ Labels can still recommend packages on top of this decision.
 ## Consequences
 
 - On first use, a client trusts the registry to name the right owner. A public, append-only log, like the [checksum database of Go](https://go.dev/ref/mod#checksum-database), could reduce this trust later.
-- Names can be taken without being used. The [usage policy](../policy.md) forbids this, and the operator can give such a name to someone else.
+- Names can be taken without being used. Each registry has its own [policy](0010-registry-policies.md) for that. The one of [registry.mimium.org](../../policies/registry.mimium.org.txt) forbids it.
 - A stolen key can publish until its owner rotates it.
 - The same name can have different owners in different registries. How a client chooses a registry is the subject of ADR-0004.

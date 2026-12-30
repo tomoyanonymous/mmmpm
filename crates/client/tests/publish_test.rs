@@ -55,7 +55,7 @@ fn incomplete_packages_are_refused() {
 
 #[cfg(unix)]
 mod with_registry {
-    use super::common::registry::TestRegistry;
+    use super::common::registry::{TestRegistry, POLICY};
     use super::common::{package, set_version, stderr_of_failure, write};
     use mmmpm_common::api::Work;
     use mmmpm_common::crypto::Digest;
@@ -197,7 +197,13 @@ mod with_registry {
         let key = url.split_once("?key=").unwrap().1;
         assert_eq!(registry.status("works/synth"), 404);
 
-        let form = [("key", key), ("cf-turnstile-response", "token")];
+        let policy = Digest::of(POLICY.as_bytes()).to_string();
+        let form = [
+            ("key", key),
+            ("cf-turnstile-response", "token"),
+            ("policy", &policy),
+            ("agree", "yes"),
+        ];
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let client = reqwest::Client::new();
             let answer = client.post(&page).form(&form).send().await.unwrap();

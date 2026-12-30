@@ -191,11 +191,10 @@ impl Registry {
         }
     }
 
-    /// Whether a key can register names.
-    pub async fn key_is_confirmed(&self, key: &PublicKey) -> Result<bool, RegistryError> {
+    /// What is missing before a key can publish.
+    pub async fn key_status(&self, key: &PublicKey) -> Result<KeyStatus, RegistryError> {
         let request = self.client.get(self.endpoint(&format!("keys/{key}")));
-        let status: KeyStatus = self.answer(self.send(request).await?).await?;
-        Ok(status.confirmed)
+        self.answer(self.send(request).await?).await
     }
 
     /// Page on which a person confirms a key.

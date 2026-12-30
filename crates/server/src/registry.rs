@@ -342,6 +342,10 @@ impl Registry {
         self.limits.check(&release.artifacts)?;
         check_dependencies(db, release).await?;
         self.check_space(db, work, &release.artifacts).await?;
+        // The verification found one of the keys of the owner.
+        if let Some(key) = opened.signer(history.keys(&history.owner()).unwrap_or_default()) {
+            self.check_agreed(db, &key).await?;
+        }
 
         let same_version = release::Entity::find()
             .filter(release::Column::WorkId.eq(work.id))

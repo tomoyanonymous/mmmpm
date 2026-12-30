@@ -10,7 +10,7 @@ use actix_web::body::SizedStream;
 use actix_web::http::header::{self, CacheControl, CacheDirective};
 use actix_web::http::StatusCode;
 use actix_web::{get, post, web, HttpRequest, HttpResponse, ResponseError};
-use mmmpm_common::api::{ApiError, KeyStatus, Published, MAX_ENVELOPE_SIZE};
+use mmmpm_common::api::{ApiError, Published, MAX_ENVELOPE_SIZE};
 use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::Envelope;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(health)
         .service(confirmation_page)
         .service(confirm)
+        .service(policy)
         .service(
             web::scope("/v1")
                 .service(limits)
@@ -59,8 +60,7 @@ async fn key_status(
     registry: web::Data<Registry>,
     key: web::Path<String>,
 ) -> Result<HttpResponse, RegistryError> {
-    let confirmed = registry.key_is_confirmed(&parse_key(&key)?).await?;
-    Ok(HttpResponse::Ok().json(KeyStatus { confirmed }))
+    Ok(HttpResponse::Ok().json(registry.key_status(&parse_key(&key)?).await?))
 }
 
 #[derive(Deserialize)]
@@ -79,6 +79,20 @@ async fn confirmation_page(
         Ok((StatusCode::OK, page.unwrap_or_else(success_page)))
     };
     answer_browser(page.await)
+}
+
+/// Policy of the registry
+#[get("/policy")]
+async fn policy(registry: web::Data<Registry>) -> HttpResponse {
+    registry.policy().map_or_else(
+        || {
+            html(
+                StatusCode::NOT_FOUND,
+                error_page("This registry has no policy."),
+            )
+        },
+        |policy| html(StatusCode::OK, policy.page()),
+    )
 }
 
 #[post("/confirm")]
@@ -263,6 +277,7 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
         NoReset => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record"),
         UnknownVersion { .. } => (StatusCode::NOT_FOUND, "unknown_version"),
         KeyNotConfirmed { .. } => (StatusCode::FORBIDDEN, "key_not_confirmed"),
+        PolicyNotAgreed { .. } => (StatusCode::FORBIDDEN, "policy_not_agreed"),
         Confirmation(_) | Turnstile(_) => (StatusCode::BAD_GATEWAY, "confirmation_failed"),
         RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         TooSlow => (StatusCode::REQUEST_TIMEOUT, "too_slow"),

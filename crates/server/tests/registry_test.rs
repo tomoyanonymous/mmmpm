@@ -16,7 +16,7 @@ use mmmpm_common::release::{
     VerifiedRelease,
 };
 use mmmpm_common::yank::{Yank, YankVersion};
-use mmmpm_server::{configure, Limits, Protection, Registry, Storage, Turnstile};
+use mmmpm_server::{configure, Limits, Policy, Protection, Registry, Storage, Turnstile};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbConn};
 use serde::de::DeserializeOwned;
 
@@ -1286,5 +1286,76 @@ async fn strangers_do_not_wait_for_the_lock() {
     let answer = actix_web::rt::time::timeout(limit, server.refuse(RECORD, &next)).await;
     assert_eq!(answer.unwrap(), refusal(422, "invalid_name_record"));
     lock.rollback().await.unwrap();
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn authors_agree_to_the_policy() {
+    let with = |server: TestRegistry, version: &str, text: &str| {
+        server.protected(Protection {
+            policy: Some(Policy::new(version, text)),
+            ..Protection::default()
+        })
+    };
+    let server = TestRegistry::new("policy").await;
+    let missing = test::TestRequest::get().uri("/policy");
+    assert_eq!(server.request(missing).await.0, StatusCode::NOT_FOUND);
+
+    let text = "No <b>spam</b>";
+    let server = with(server, "1", text);
+    let page = test::TestRequest::get().uri("/policy");
+    let (status, page) = server.request(page).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&page).contains("No &lt;b>spam&lt;/b>"));
+
+    let refused = refusal(403, "policy_not_agreed");
+    let claim = sign(&record("my-synth", 1, None), &[1]);
+    assert_eq!(server.refuse(RECORD, &claim).await, refused);
+    let agree = async |server: &TestRegistry, seed: u8, policy: &str, checked: bool| {
+        let form = [
+            ("key", PublicKey::from(&key(seed)).to_string()),
+            ("policy", Digest::of(policy.as_bytes()).to_string()),
+            ("agree", "yes".to_string()),
+        ];
+        let form = &form[..if checked { 3 } else { 2 }];
+        let request = test::TestRequest::post().uri("/confirm").set_form(form);
+        server.request(request).await.0
+    };
+    // The checkbox is necessary, and the page has to show the current text.
+    assert_eq!(agree(&server, 1, text, false).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        agree(&server, 1, "Old text", true).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(server.refuse(RECORD, &claim).await, refused);
+    assert_eq!(agree(&server, 1, text, true).await, StatusCode::OK);
+    let owner = server.publish(RECORD, &claim).await;
+    let digest = server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
+        .await;
+
+    // A corrected text keeps the agreement, another version does not.
+    let server = with(server, "1", "No spam.");
+    server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.1"), &[1]))
+        .await;
+    let server = with(server, "2", "No spam, no malware");
+    let next = sign(&release("my-synth", owner, "1.1.0"), &[1]);
+    assert_eq!(server.refuse(RELEASE, &next).await, refused);
+    server
+        .publish(YANK, &sign(&yank(owner, digest, true, None), &[1]))
+        .await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 2, Some(owner)), &[1, 2]))
+        .await;
+
+    // Each key that publishes needs an agreement.
+    let policy = "No spam, no malware";
+    assert_eq!(agree(&server, 1, policy, true).await, StatusCode::OK);
+    let next = sign(&release("my-synth", owner, "1.1.0"), &[2]);
+    assert_eq!(server.refuse(RELEASE, &next).await, refused);
+    assert_eq!(agree(&server, 2, policy, true).await, StatusCode::OK);
+    server.publish(RELEASE, &next).await;
     server.remove().await;
 }

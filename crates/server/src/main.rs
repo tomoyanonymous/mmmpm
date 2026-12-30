@@ -6,8 +6,8 @@ use migration::{Migrator, MigratorTrait};
 use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::dsse::Envelope;
 use mmmpm_server::{
-    configure, with_sources, Limits, Protection, Registry, RegistryError, Storage, StorageError,
-    Turnstile,
+    configure, with_sources, Limits, Policy, Protection, Registry, RegistryError, Storage,
+    StorageError, Turnstile,
 };
 use sea_orm::{ConnectOptions, Database, DbConn, DbErr};
 use semver::Version;
@@ -123,6 +123,10 @@ enum ServerError {
     Turnstile(#[source] reqwest::Error),
     #[error("Set both MMMPM_TURNSTILE_SITE_KEY and MMMPM_TURNSTILE_SECRET_KEY, or none of them")]
     IncompleteTurnstile,
+    #[error("Failed to read the policy {path}")]
+    Policy { path: String, source: io::Error },
+    #[error("Set both MMMPM_POLICY_FILE and MMMPM_POLICY_VERSION, or none of them")]
+    IncompletePolicy,
     #[error("MMMPM_TRUST_PROXY has to be 'true' or 'false', not '{0}'")]
     TrustProxy(String),
     #[error("Failed to listen on {address}")]
@@ -296,6 +300,18 @@ fn protection() -> Result<Protection, ServerError> {
         (None, None) => None,
         _ => return Err(ServerError::IncompleteTurnstile),
     };
+    let policy = match (
+        optional("MMMPM_POLICY_FILE"),
+        optional("MMMPM_POLICY_VERSION"),
+    ) {
+        (Some(path), Some(version)) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|source| ServerError::Policy { path, source })?;
+            Some(Policy::new(version, text))
+        }
+        (None, None) => None,
+        _ => return Err(ServerError::IncompletePolicy),
+    };
     let trust_proxy = match optional("MMMPM_TRUST_PROXY").as_deref() {
         None | Some("false") => false,
         Some("true") => true,
@@ -304,6 +320,7 @@ fn protection() -> Result<Protection, ServerError> {
     let defaults = Protection::default();
     Ok(Protection {
         turnstile,
+        policy,
         trust_proxy,
         package_total: size("MMMPM_MAX_PACKAGE_TOTAL", defaults.package_total)?,
         registry_total: size("MMMPM_MAX_REGISTRY_TOTAL", defaults.registry_total)?,

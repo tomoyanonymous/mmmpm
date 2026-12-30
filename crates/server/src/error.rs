@@ -63,6 +63,8 @@ pub enum RegistryError {
     NoReset,
     #[error("The key {key} is new here. Confirm it at {registry}/confirm?key={key}")]
     KeyNotConfirmed { key: String, registry: String },
+    #[error("The owner of the key {key} has to agree to the policy of the registry at {registry}/confirm?key={key}")]
+    PolicyNotAgreed { key: String, registry: String },
     #[error("Failed to check the confirmation")]
     Confirmation(#[source] reqwest::Error),
     #[error("The check in the browser does not work now. Try again later")]

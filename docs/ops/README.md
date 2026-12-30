@@ -26,6 +26,17 @@ mmmpm-server confirm-key ed25519:...
 - A removal cannot be undone. If a content delivery network is in front of the storage, delete the files from its cache too.
 - Before `reset-owner`, find out by other means than the request that the person is the author. Compare the new key with them.
 
+## Policy
+
+Each registry has its own policy, see [ADR-0010](../adr/0010-registry-policies.md). Without the two variables, authors do not have to agree to anything.
+
+| Variable | Meaning |
+|---|---|
+| `MMMPM_POLICY_FILE` | File with the policy as plain text, which the registry shows at `/policy`. The server reads it when it starts |
+| `MMMPM_POLICY_VERSION` | Name of the version, for example a date. If you change it, all authors have to agree again before their next release. Keep it for corrections that do not change the rules |
+
+The file in `policies/` is for registry.mimium.org. Write your own for another registry.
+
 ## Protection against abuse
 
 See [ADR-0009](../adr/0009-protection-against-abuse.md). An empty variable counts as not set.

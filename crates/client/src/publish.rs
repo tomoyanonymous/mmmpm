@@ -9,7 +9,7 @@ use crate::prompt;
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
 use ed25519_dalek::SigningKey;
-use mmmpm_common::api::{LimitError, MAX_ENVELOPE_SIZE};
+use mmmpm_common::api::{KeyStatus, LimitError, MAX_ENVELOPE_SIZE};
 use mmmpm_common::crypto::{Digest, DigestBuilder, PublicKey};
 use mmmpm_common::dsse::{Envelope, EnvelopeError};
 use mmmpm_common::name_record::{NameRecord, NameRecordVersion};
@@ -72,7 +72,7 @@ pub enum PublishError {
     TooManyFiles(usize),
     #[error("{MANIFEST_FILE} is not among the published files. It must not be ignored by git, or an asset")]
     ManifestMissing,
-    #[error("Your key is new in this registry. Confirm it once in your browser at {0}, and publish again")]
+    #[error("The registry needs your confirmation, and maybe your agreement to its policy. Open {0} in your browser, and publish again")]
     KeyNotConfirmed(String),
     #[error("Failed to sign the package")]
     Sign(#[from] EnvelopeError),
@@ -142,9 +142,7 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let owner = check_ownership(&registry, &manifest).await?;
     check_dependencies(&registry, &draft.dependencies).await?;
     registry.limits().await?.check(&draft.artifacts)?;
-    if owner.is_none() {
-        wait_for_confirmation(&registry).await?;
-    }
+    wait_for_confirmation(&registry, owner.is_none()).await?;
     let key = author_signing_key()?;
     let (name_record, claim) = match owner {
         Some(record) => (record, None),
@@ -175,24 +173,36 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     Ok(())
 }
 
-/// Wait until the author confirmed a new key in the browser, if the registry needs that.
-async fn wait_for_confirmation(registry: &Registry) -> Result<(), PublishError> {
+/// Wait until the author confirmed a key in the browser, if the registry needs that.
+///
+/// Only a new name needs a confirmed key, but everyone has to agree to the policy.
+async fn wait_for_confirmation(registry: &Registry, new_name: bool) -> Result<(), PublishError> {
     let key = author_public_key()?;
-    if registry.key_is_confirmed(&key).await? {
+    let is_ready = |status: &KeyStatus| status.agreed && (status.confirmed || !new_name);
+    let status = registry.key_status(&key).await?;
+    if is_ready(&status) {
         return Ok(());
     }
     let url = registry.confirmation_url(&key);
     if !prompt::can_ask() {
         return Err(PublishError::KeyNotConfirmed(url));
     }
-    println!("Your key is new in this registry. Confirm it once in your browser:");
+    if status.agreed {
+        println!("Your key is new in this registry. Confirm it once in your browser:");
+    } else {
+        println!("Read the policy of this registry, and confirm your key in your browser:");
+    }
     println!("  {url}");
     println!("Waiting for the confirmation...");
     let end = Instant::now() + CONFIRMATION_TIMEOUT;
     while Instant::now() < end {
         tokio::time::sleep(CONFIRMATION_INTERVAL).await;
         // A short failure must not end the wait while the author is in the browser.
-        if registry.key_is_confirmed(&key).await.unwrap_or(false) {
+        if registry
+            .key_status(&key)
+            .await
+            .is_ok_and(|status| is_ready(&status))
+        {
             println!("Your key is confirmed");
             return Ok(());
         }
