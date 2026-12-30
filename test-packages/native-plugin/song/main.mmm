@@ -1,0 +1,5 @@
+use example_gain::*
+
+fn dsp(){
+    example_gain::amplify(0.25, 2.0)
+}

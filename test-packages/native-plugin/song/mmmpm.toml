@@ -1,0 +1,8 @@
+name = "gain-song"
+version = "0.1.0"
+author = "mmmpm contributors"
+license = "MIT"
+type = "work"
+
+[dependencies]
+example-gain = { path = "../gain" }

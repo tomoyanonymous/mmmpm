@@ -1,0 +1,74 @@
+# Builds the native plugin of a mimium package for Linux, macOS and Windows.
+#
+# This is a template. To use it, copy the file to .github/workflows/ in the repository of your
+# package. It is optional: mmmpm publishes libraries from any computer or CI service.
+#
+# Start it on the "Actions" page of the repository, where it appears once it is on the default
+# branch. Then download the libraries into the package, and publish it from your own computer, so
+# that your key stays there. Delete the libraries of the last version first, because the download
+# does not replace them, and mmmpm cannot tell that they are old:
+#
+#     rm -rf plugins
+#     gh run download <run id> --dir plugins
+#     mmmpm publish --dry-run
+#     mmmpm publish
+#
+# Each artifact has the name of its target, so this creates plugins/<target>/<library>, where
+# mmmpm looks for the libraries unless `dir` in mmmpm.toml says otherwise.
+name: Build native plugin
+
+on:
+  workflow_dispatch:
+  # Lets another workflow start this one. mmmpm uses it to test the template.
+  workflow_call:
+    inputs:
+      directory:
+        description: Directory with the Cargo.toml of the plugin
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The systems for which mimium has releases
+        include:
+          # An old version of Linux, because the library does not work with an older glibc.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.directory || '.' }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Add a step here if the plugin needs other libraries, for example:
+      # - if: runner.os == 'Linux'
+      #   run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add "$TARGET" --toolchain stable
+      - name: Build the plugin
+        run: cargo +stable build --release --lib --locked --target "$TARGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          # Only the file for the system exists.
+          path: |
+            ${{ inputs.directory || '.' }}/target/${{ matrix.target }}/release/*.so
+            ${{ inputs.directory || '.' }}/target/${{ matrix.target }}/release/*.dylib
+            ${{ inputs.directory || '.' }}/target/${{ matrix.target }}/release/*.dll
+          if-no-files-found: error

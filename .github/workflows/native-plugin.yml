@@ -1,0 +1,102 @@
+# Tests native plugins with mimium on all systems: builds the example with the template, installs
+# it, and plays it.
+name: Native plugin
+
+on:
+  workflow_dispatch:
+  push:
+    # Building mimium takes long, so this only runs if something it tests changes.
+    paths:
+      - .github/workflows/build-plugin.yml
+      - .github/workflows/native-plugin.yml
+      - test-packages/native-plugin/**
+      - crates/client/build.rs
+      - crates/client/src/install.rs
+      - crates/client/src/mimium.rs
+      - crates/client/src/play.rs
+      - crates/client/src/plugin.rs
+      - crates/client/src/publish.rs
+      - crates/client/src/resolve.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A cancelled run would not save its build of mimium for the next one.
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-plugin.yml
+    with:
+      directory: test-packages/native-plugin/gain
+
+  play:
+    name: Play (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXAMPLE: test-packages/native-plugin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      # The example uses the same commit, so there is only one place to change it.
+      - name: Find the version of mimium
+        run: |
+          rev=$(sed -n 's/^mimium-lang = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' "$EXAMPLE/gain/Cargo.toml")
+          test -n "$rev"
+          echo "MIMIUM_REV=$rev" >> "$GITHUB_ENV"
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+      - uses: actions/cache@v6
+        id: mimium
+        with:
+          path: mimium
+          key: mimium-cli-${{ matrix.os }}-${{ env.MIMIUM_REV }}
+      - name: Build mimium
+        if: steps.mimium.outputs.cache-hit != 'true'
+        run: >-
+          cargo install mimium-bintools --bin mimium-cli --locked --no-track --root mimium
+          --git https://github.com/mimium-org/mimium-rs --rev "$MIMIUM_REV"
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ env.EXAMPLE }}/gain/plugins
+      - name: Build mmmpm
+        run: cargo build -p mmmpm-client --locked
+      - name: Play the example on both backends
+        run: |
+          export MMMPM_MIMIUM_CLI="$PWD/mimium/bin/mimium-cli"
+          mmmpm="$PWD/target/debug/mmmpm"
+          cd "$EXAMPLE/song"
+          "$mmmpm" install --allow-plugins
+          for backend in vm wasm; do
+            "$mmmpm" play -- "--backend=$backend" --times 2 --output-format csv --output "$backend.csv"
+            # Git and mimium can both write CRLF on Windows.
+            diff <(tr -d '\r' < expected.csv) <(tr -d '\r' < "$backend.csv")
+          done
+      - name: Check that all libraries can be published
+        run: |
+          cd "$EXAMPLE/gain"
+          "$GITHUB_WORKSPACE/target/debug/mmmpm" publish --dry-run | tee "$RUNNER_TEMP/files.txt"
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            grep -F "  $target (" "$RUNNER_TEMP/files.txt"
+          done
