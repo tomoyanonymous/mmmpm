@@ -55,7 +55,7 @@ pub enum FetchError {
         digest: Digest,
         version: Version,
     },
-    #[error("The locked version of a package does not work on this computer. To select another version, change the requirement in {MANIFEST_FILE}, or remove the package from mmmpm.lock")]
+    #[error("The locked version of a package does not work on this computer. To select another version, run `mmmpm update` with the name of the package, or change the requirement in {MANIFEST_FILE}")]
     LockedUnsupported(#[source] Unsupported),
     #[error("Failed to find out what the installed mimium supports")]
     Mimium(#[from] MimiumError),
@@ -139,6 +139,7 @@ pub async fn fetch(
             .filter(|(package, _)| !unlocked.contains(&package.name))
             .map(|(package, _)| (package.name.clone(), package.version.clone()))
             .collect(),
+        preferred: unlocked.names(),
         ..Index::default()
     };
     let mut names = BTreeMap::new();

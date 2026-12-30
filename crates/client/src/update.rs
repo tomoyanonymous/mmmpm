@@ -22,8 +22,8 @@ pub enum UpdateError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     Install(#[from] InstallError),
-    #[error("'{0}' is not in {LOCK_FILE}, so there is nothing to update")]
-    NotLocked(String),
+    #[error("'{0}' is not a dependency of this project")]
+    UnknownPackage(String),
 }
 
 /// Handle the update command
@@ -36,9 +36,10 @@ pub async fn handle_update(names: &[String], allow_plugins: bool) -> Result<(), 
     let before = read_lock(&project_root)?.packages;
     if let Some(unknown) = names
         .iter()
+        .filter(|name| !manifest.dependencies.contains_key(*name))
         .find(|name| !before.iter().any(|package| package.name == **name))
     {
-        return Err(UpdateError::NotLocked(unknown.clone()));
+        return Err(UpdateError::UnknownPackage(unknown.clone()));
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let unlocked = if names.is_empty() {
@@ -64,10 +65,10 @@ pub async fn handle_update(names: &[String], allow_plugins: bool) -> Result<(), 
 
 /// Describe the differences between two lock files, sorted by package name.
 fn changes(before: &[LockedPackage], after: &[LockedPackage]) -> Vec<String> {
-    let by_name = |packages: &[LockedPackage]| -> BTreeMap<String, String> {
+    let by_name = |packages: &[LockedPackage]| -> BTreeMap<String, LockedPackage> {
         packages
             .iter()
-            .map(|package| (package.name.clone(), describe(package)))
+            .map(|package| (package.name.clone(), package.clone()))
             .collect()
     };
     let (before, after) = (by_name(before), by_name(after));
@@ -77,12 +78,28 @@ fn changes(before: &[LockedPackage], after: &[LockedPackage]) -> Vec<String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|name| match (before.get(name), after.get(name)) {
-            (Some(old), Some(new)) if old != new => Some(format!("Updated {name} {old} -> {new}")),
-            (Some(old), None) => Some(format!("Removed {name} {old}")),
-            (None, Some(new)) => Some(format!("Added {name} {new}")),
+            (Some(old), Some(new)) if old != new => Some(describe_change(old, new)),
+            (Some(old), None) => Some(format!("Removed {name} {}", describe(old))),
+            (None, Some(new)) => Some(format!("Added {name} {}", describe(new))),
             _ => None,
         })
         .collect()
+}
+
+/// Describe the change of a package, with its sources if the versions do not show it.
+fn describe_change(old: &LockedPackage, new: &LockedPackage) -> String {
+    let name = &new.name;
+    let (from, to) = (describe(old), describe(new));
+    if from != to {
+        format!("Updated {name} {from} -> {to}")
+    } else if old.source != new.source {
+        format!(
+            "Changed the source of {name} {to} from {} to {}",
+            old.source, new.source
+        )
+    } else {
+        format!("Changed the entry of {name} {to} in {LOCK_FILE}")
+    }
 }
 
 /// Version of a package, with the commit if it comes from git
@@ -104,7 +121,7 @@ mod tests {
         LockedPackage {
             name: name.to_string(),
             version: version.parse().unwrap(),
-            source: String::new(),
+            source: "registry+url".to_string(),
             other_sources: BTreeSet::new(),
             commit: commit.map(str::to_string),
             subdirectory: None,
@@ -119,12 +136,17 @@ mod tests {
             locked("b", "1.0.0", Some("0123456789abcdef")),
             locked("c", "1.0.0", None),
             locked("d", "1.0.0", None),
+            locked("f", "1.0.0", None),
         ];
         let after = [
             locked("a", "1.1.0", None),
             locked("b", "1.0.0", Some("fedcba9876543210")),
             locked("c", "1.0.0", None),
             locked("e", "2.0.0", None),
+            LockedPackage {
+                source: "path+../f".to_string(),
+                ..locked("f", "1.0.0", None)
+            },
         ];
         assert_eq!(
             changes(&before, &after),
@@ -133,6 +155,7 @@ mod tests {
                 "Updated b 1.0.0 (0123456789) -> 1.0.0 (fedcba9876)",
                 "Removed d 1.0.0",
                 "Added e 2.0.0",
+                "Changed the source of f 1.0.0 from registry+url to path+../f",
             ]
         );
     }

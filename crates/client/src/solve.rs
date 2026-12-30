@@ -12,7 +12,7 @@ use mmmpm_common::module_name;
 use mmmpm_common::release::ReleaseDependency;
 use semver::{Version, VersionReq};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// Number of versions that a search tries before it gives up. Conflicts can take exponential time.
@@ -34,6 +34,9 @@ pub struct Index {
     pub reserved: BTreeMap<String, String>,
     /// Versions in the lock file
     pub locked: BTreeMap<String, Version>,
+    /// Packages whose newest versions are wanted. Their versions are selected as early as possible,
+    /// so that locked packages give way to them and not the other way round.
+    pub preferred: BTreeSet<String>,
     /// Versions that can be selected
     pub versions: BTreeMap<String, Vec<Version>>,
     /// Dependencies of the versions that were considered so far
@@ -116,9 +119,14 @@ fn search(
     pending: &[Requirement],
     attempts: &Cell<usize>,
 ) -> Result<Selection, Unsolved> {
-    let Some((next, rest)) = pending.split_first() else {
+    let position = pending
+        .iter()
+        .position(|requirement| index.preferred.contains(&requirement.name))
+        .unwrap_or_default();
+    let Some(next) = pending.get(position) else {
         return Ok(selected);
     };
+    let rest = &[&pending[..position], &pending[position + 1..]].concat();
     if let Some(known) = index.reserved.get(&module_name(&next.name)) {
         return Err(Unsolved::Conflict(Conflict::OtherSource {
             name: next.name.clone(),
@@ -401,6 +409,27 @@ mod tests {
                 "a".to_string(),
                 Version::new(1, 0, 0)
             ))
+        );
+    }
+
+    #[test]
+    fn locked_version_gives_way_to_a_preferred_package() {
+        let mut index = index(&[
+            ("a", "1.0.0", &[]),
+            ("a", "1.1.0", &[]),
+            ("b", "1.0.0", &[("a", "^1")]),
+            ("b", "1.1.0", &[("a", "^1.1")]),
+        ]);
+        index.locked.insert("a".to_string(), Version::new(1, 0, 0));
+        let requirements = [requirement("a", "^1"), requirement("b", "^1")];
+        assert_eq!(
+            versions(solve(&index, &requirements)),
+            ["a 1.0.0", "b 1.0.0"]
+        );
+        index.preferred.insert("b".to_string());
+        assert_eq!(
+            versions(solve(&index, &requirements)),
+            ["a 1.1.0", "b 1.1.0"]
         );
     }
 

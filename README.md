@@ -111,7 +111,7 @@ mmmpm update my-delay     # update only this package
 
 Packages from a registry get the newest versions that the requirements in `mmmpm.toml` allow. A requirement such as `^1.0` never leads to 2.0; to get that, run `mmmpm add my-delay` again. Packages from git get the commit to which their tag points now, together with all other packages from the same repository and tag.
 
-If you name a package, the others keep their versions, unless the new version needs a newer one of them. mmmpm prints what changed.
+If you name a package, the others keep their versions, unless the new version needs another one of them. If such a combination is not found, the package keeps an older version, and updating all packages can help. mmmpm prints what changed.
 
 ### Play a project
 ```bash
@@ -190,7 +190,7 @@ A package can contain a plugin for mimium that is written in Rust. This needs mi
 
 A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins`, with one file for each plugin. In a script without a terminal, `--allow-plugins` of `add`, `install`, `update` and `play` allows the plugins. For a project or package in a local directory, mmmpm does not ask again when the file changes. This lets you rebuild your own plugin, but a plugin that someone else changes in a repository also runs after `git pull`.
 
-mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error.
+mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error, and `mmmpm update <package>` selects a version that fits.
 
 To provide a plugin, add it to `mmmpm.toml`:
 

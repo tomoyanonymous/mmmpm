@@ -232,6 +232,14 @@ impl Unlocked<'_> {
             Self::Everything => true,
         }
     }
+
+    /// Names of the packages, unless all are unlocked
+    pub fn names(&self) -> BTreeSet<String> {
+        match self {
+            Self::Nothing | Self::Everything => BTreeSet::new(),
+            Self::Packages(names) => names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
 }
 
 /// Lock file without the commits of the git packages that are unlocked.

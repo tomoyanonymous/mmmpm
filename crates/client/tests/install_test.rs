@@ -144,6 +144,18 @@ fn update_stays_within_the_requirements() {
     );
     publish_reverb(&registry, "0.1.2");
     assert_eq!(update(&[]), "Updated my-reverb 0.1.1 -> 0.1.2\n");
+
+    // The locked version of another package gives way to the new version.
+    publish_reverb(&registry, "0.1.3");
+    let manifest = registry.root().join("synth/mmmpm.toml");
+    let content = fs::read_to_string(&manifest).unwrap();
+    write(manifest, &content.replace("\"^0.1\"", "\"^0.1.3\""));
+    set_version(registry.root(), "synth", "0.1.1");
+    registry.succeed("alice", "synth", &["publish"]);
+    assert_eq!(
+        update(&["my-synth"]),
+        "Updated my-reverb 0.1.2 -> 0.1.3\nUpdated my-synth 0.1.0 -> 0.1.1\n"
+    );
 }
 
 #[test]
@@ -210,8 +222,18 @@ fn new_owner_is_not_accepted_silently() {
     let other = pin.release.to_string();
     fs::write(&path, content.replace(&pin.owner.to_string(), &other)).unwrap();
     publish_reverb(&registry, "0.2.0");
-    let error = stderr_of_failure(registry.mmmpm("bob", "app", &["add", "my-reverb"]));
-    assert!(error.contains("owner of a package changed"), "{error}");
+    let changed = fs::read_to_string(&path).unwrap();
+    [
+        ["add", "my-reverb"].as_slice(),
+        &["update"],
+        &["update", "my-reverb"],
+    ]
+    .iter()
+    .for_each(|args| {
+        let error = stderr_of_failure(registry.mmmpm("bob", "app", args));
+        assert!(error.contains("owner of a package changed"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    });
 
     // Without a new version, the pinned release is still what it was.
     registry.succeed("bob", "app", &["install"]);

@@ -153,7 +153,7 @@ fn update_follows_a_moved_tag() {
 
     let lock = workspace.lock();
     let error = stderr_of_failure(workspace.run(&["update", "unknown"]));
-    assert!(error.contains("'unknown' is not in mmmpm.lock"), "{error}");
+    assert!(error.contains("'unknown' is not a dependency"), "{error}");
     assert_eq!(workspace.lock(), lock);
 }
 
