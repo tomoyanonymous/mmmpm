@@ -78,11 +78,13 @@ Do NOT store large blobs inside DB.
 Base path: `/v1`
 
 ### Public read endpoints
-- `GET /v1/works/{name}` → list of releases (version, release_digest, created_at, yanked) + digest of the latest name record
+- `GET /v1/works/{name}` → list of releases (version, release_digest, created_at, yanked, last_yank) + digest of the latest name record
 - `GET /v1/works/{name}/records` → chain of name records with their signatures
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
 - `GET /v1/blobs/{digest}` → content of a file, or a redirect (307) to it
 - `GET /v1/limits` → size limits of the registry in bytes: `package` for the archive, `release` for all files of a release
+- `GET /v1/keys/{key}` → `{ "confirmed": true }` if the key can register names
+- `GET /confirm?key={key}` → page on which a person confirms a key in the browser (without `/v1`)
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
 - `GET /v1/label-releases/{label_release_digest}` → label release (curation manifest) + label signature
@@ -95,6 +97,7 @@ A new payload is answered with 201 and `{ "digest": ... }`. Publishing the same 
 
 - `POST /v1/publish/name-record` → `Envelope` of a NameRecordPayload (claims a name, or rotates its keys)
 - `POST /v1/publish/release` → `multipart/form-data` with the part `envelope` (`Envelope` of a ReleasePayload) first, then one part with the content of each artifact, named by its digest. Equal files have one part
+- `POST /v1/publish/yank` → `Envelope` of a YankPayload
 - `POST /v1/publish/label-state` → `Envelope` of a LabelStatePayload
 - `POST /v1/publish/label-release` → `Envelope` of a LabelReleasePayload
 
@@ -103,13 +106,19 @@ An error has the form `{ "code": "name_taken", "message": "..." }`:
 | Status | Meaning |
 |---|---|
 | 400 | The request cannot be read |
-| 403 | A name record with `reset`. Only the operator of the registry can add it, and there is no endpoint for it |
+| 403 | A name record with `reset`, which only the operator can add, without an endpoint (`reset_forbidden`), a name that the operator blocked (`name_blocked`), or a new name with a key that nobody confirmed (`key_not_confirmed`) |
 | 404 | The name or the release is not registered |
-| 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record is not the latest one (`name_record_not_latest`) |
-| 413 | The signed sizes exceed the limits of the registry |
+| 408 | The upload stopped or was too slow (`too_slow`) |
+| 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record or the yank statement is not the latest one (`name_record_not_latest`, `yank_not_latest`) |
+| 410 | The operator removed the release. The message has the reason |
+| 413 | The signed sizes exceed the limits of the registry, or the package has too many files in total (`package_full`) |
 | 422 | The content or a signature is not valid, or the files are not those of the release |
+| 429 | Too many requests (`rate_limited`, with the header `Retry-After` in seconds), or too many releases at the same time (`too_many_uploads`) |
+| 502 | The answer of Turnstile could not be checked (`confirmation_failed`) |
+| 503 | The operator paused the registry (`paused`). The message has the reason |
+| 507 | The registry has no space for more files (`registry_full`) |
 
-The endpoints for name records, releases and files are implemented.
+The endpoints for name records, releases, yank statements and files are implemented.
 
 Security notes:
 - MVP can require an API token for publish endpoints, but correctness must rely on signature verification.
@@ -143,6 +152,15 @@ Fields (draft):
 The archive is a tar file compressed with gzip. Its paths are relative to the root of the package, which contains `mmmpm.toml`. Paths in the archive and of assets use `/`, stay inside of the package, contain only characters and names that every system allows ([Windows reserves some names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)), and differ by more than case. A file cannot have the path of a directory.
 
 A release has only dependencies from the same registry. Packages with `path` or `git` dependencies cannot be published.
+
+### YankPayload (owner-signed)
+- `schema_version: "yank/v1"`
+- `name: "my-synth"`
+- `name_record: digest` (latest record, whose key signs the statement)
+- `release: digest`
+- `yanked: bool` (`false` allows the release again)
+- `previous?: digest` (previous statement about the release, `last_yank` in the list of releases)
+- `created_at: RFC3339`
 
 ### LabelReleasePayload (label-signed curation)
 - `schema_version: "label_release/v1"`
@@ -191,9 +209,13 @@ LabelEntry:
 Defined by the SeaORM migrations in `migration/`. The server applies them when it starts. The tables for names and releases exist, the others are a draft.
 
 Tables (high-level):
-- `works(id, name UNIQUE, module_name UNIQUE, created_at)`
+- `works(id, name UNIQUE, module_name UNIQUE, blocked_reason, created_at)`
 - `name_records(digest PK, work_id FK, position, payload, signatures, created_at)`, where `(work_id, position)` is unique and the highest position is the latest record
-- `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
+- `yanks(digest PK, release FK, payload, signatures, created_at)`
+- `release_files(release FK, file, size)`. The rows of a removed release stay until its files are deleted
+- `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, last_yank, removed_at, removed_reason, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
+- `confirmed_keys(key PK, created_at)`
+- `pauses(id PK, reason, created_at)`, with at most one row
 - `labels(pubkey PK, created_at)`
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`
 - `label_releases(digest PK, label_pubkey FK, payload, signatures, issued_at)`
@@ -217,7 +239,9 @@ Commands:
 - `mmmpm update [<package-name>...]` (newer versions within the requirements, and moved git tags)
 - `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm publish [--registry <url>] [--dry-run]`
+- `mmmpm yank <package-name> <version> [--undo] [--registry <url>]`
 - `mmmpm key new | show | remember | forget`
+- `mmmpm key request-reset <package-name> [--registry <url>]`
 - `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)

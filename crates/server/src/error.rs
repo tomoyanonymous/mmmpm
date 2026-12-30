@@ -45,6 +45,40 @@ pub enum RegistryError {
     UnknownName(String),
     #[error("There is no release {0}")]
     UnknownRelease(Digest),
+    #[error("'{name}' has no version {version}")]
+    UnknownVersion { name: String, version: Version },
+    #[error("The operator of the registry removed version {version} of '{name}': {reason}")]
+    Removed {
+        name: String,
+        version: String,
+        reason: String,
+    },
+    #[error("The operator of the registry blocked the name '{name}': {reason}")]
+    Blocked { name: String, reason: String },
+    #[error("The statement does not refer to the latest yank statement about the release")]
+    YankNotLatest,
+    #[error("The yank statement is not valid")]
+    Yank(#[source] EnvelopeError),
+    #[error("The record is not a request to reset the owner of a name")]
+    NoReset,
+    #[error("The key {key} is new here. Confirm it at {registry}/confirm?key={key}")]
+    KeyNotConfirmed { key: String, registry: String },
+    #[error("Failed to check the confirmation")]
+    Confirmation(#[source] reqwest::Error),
+    #[error("The check in the browser does not work now. Try again later")]
+    Turnstile(String),
+    #[error("The upload stopped or was too slow")]
+    TooSlow,
+    #[error("Too many requests. Try again in {0} seconds")]
+    RateLimited(u64),
+    #[error("The registry receives another release of this package, or too many others. Try again later")]
+    TooManyUploads,
+    #[error("The registry accepts nothing new for now: {0}")]
+    Paused(String),
+    #[error("All versions of '{name}' together can have at most {limit} bytes")]
+    PackageFull { name: String, limit: u64 },
+    #[error("The registry has no space for more files")]
+    RegistryFull,
     #[error("There is no file {0}")]
     UnknownFile(Digest),
     #[error(transparent)]

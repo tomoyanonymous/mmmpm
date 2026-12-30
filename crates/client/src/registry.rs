@@ -5,8 +5,8 @@
 use crate::error::{FileError, FileOperation};
 use bytes::Bytes;
 use futures_util::{stream, Stream, TryFutureExt, TryStreamExt};
-use mmmpm_common::api::{ApiError, Limits, Published, Work};
-use mmmpm_common::crypto::{Digest, DigestBuilder};
+use mmmpm_common::api::{ApiError, KeyStatus, Limits, Published, Work};
+use mmmpm_common::crypto::{Digest, DigestBuilder, PublicKey};
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::{NameHistory, NameRecordError};
 use mmmpm_common::release::Artifact;
@@ -191,6 +191,18 @@ impl Registry {
         }
     }
 
+    /// Whether a key can register names.
+    pub async fn key_is_confirmed(&self, key: &PublicKey) -> Result<bool, RegistryError> {
+        let request = self.client.get(self.endpoint(&format!("keys/{key}")));
+        let status: KeyStatus = self.answer(self.send(request).await?).await?;
+        Ok(status.confirmed)
+    }
+
+    /// Page on which a person confirms a key.
+    pub fn confirmation_url(&self, key: &PublicKey) -> String {
+        format!("{}/confirm?key={key}", self.url)
+    }
+
     /// Size limits of the registry.
     pub async fn limits(&self) -> Result<Limits, RegistryError> {
         let request = self.client.get(self.endpoint("limits"));
@@ -205,6 +217,15 @@ impl Registry {
         let request = self
             .client
             .post(self.endpoint("publish/name-record"))
+            .json(envelope);
+        self.answer(self.send(request).await?).await
+    }
+
+    /// Withdraw a release, or allow it again.
+    pub async fn publish_yank(&self, envelope: &Envelope) -> Result<Published, RegistryError> {
+        let request = self
+            .client
+            .post(self.endpoint("publish/yank"))
             .json(envelope);
         self.answer(self.send(request).await?).await
     }

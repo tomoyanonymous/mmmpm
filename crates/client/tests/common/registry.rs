@@ -3,7 +3,7 @@
 use super::mmmpm;
 use actix_web::{web, App, HttpServer};
 use migration::{Migrator, MigratorTrait};
-use mmmpm_server::{configure, Limits, Registry, Storage};
+use mmmpm_server::{configure, Limits, Protection, Registry, Storage, Turnstile};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database};
 use serde::de::DeserializeOwned;
 use std::net::TcpListener;
@@ -28,6 +28,22 @@ pub struct TestRegistry {
 
 impl TestRegistry {
     pub fn start(test: &str) -> Self {
+        Self::start_with(test, |_| Protection::default())
+    }
+
+    /// Registry in which a person has to confirm new keys. Every answer is right.
+    pub fn start_with_confirmation(test: &str) -> Self {
+        Self::start_with(test, |url| Protection {
+            turnstile: Some(
+                Turnstile::new("site", "secret")
+                    .unwrap()
+                    .with_verify_url(format!("{url}/verify")),
+            ),
+            ..Protection::default()
+        })
+    }
+
+    fn start_with(test: &str, protection: impl FnOnce(&str) -> Protection) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let storage = workspace.path().join("storage");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -35,6 +51,7 @@ impl TestRegistry {
         let schema = format!("mmmpm_test_{}_publish_{test}", std::process::id());
         let (sender, receiver) = mpsc::channel();
         let registry_url = url.clone();
+        let protection = protection(&url);
         let thread = thread::spawn(move || {
             actix_web::rt::System::new().block_on(async move {
                 let database = std::env::var("MMMPM_TEST_DATABASE_URL").unwrap_or_else(|_| {
@@ -51,10 +68,16 @@ impl TestRegistry {
                 Migrator::up(&db, None).await.unwrap();
                 let storage = Storage::open(storage.to_str().unwrap(), []).unwrap();
                 let registry = web::Data::new(
-                    Registry::new(db.clone(), registry_url, storage).with_limits(LIMITS),
+                    Registry::new(db.clone(), registry_url, storage)
+                        .with_limits(LIMITS)
+                        .with_protection(protection),
                 );
                 let server = HttpServer::new(move || {
-                    App::new().app_data(registry.clone()).configure(configure)
+                    let verify = web::post().to(|| async { r#"{"success":true}"# });
+                    App::new()
+                        .app_data(registry.clone())
+                        .configure(configure)
+                        .route("/verify", verify)
                 })
                 .workers(1)
                 .disable_signals()
