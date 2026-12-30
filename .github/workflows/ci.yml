@@ -50,7 +50,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Run tests that need PostgreSQL
+      - name: Start an S3-compatible service
+        run: docker compose -f docker/compose.yml up -d --wait s3
+      - name: Run server tests that need PostgreSQL or S3
         run: cargo test -p mmmpm-server --locked -- --ignored
       - name: Install mimium
         run: |

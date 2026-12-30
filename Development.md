@@ -6,7 +6,7 @@
 - Rust stable
 - Actix-web
 - SQLx + PostgreSQL
-- Object storage: S3-compatible (MinIO in dev)
+- Object storage: S3-compatible (SeaweedFS in dev)
 - Auth: Session for UI later; for MVP, API uses signed payloads + optional bearer token for write ops.
 
 ### Client
@@ -29,7 +29,7 @@
   - Install via [rustup](https://rustup.rs/)
   - `rustup update` to keep up-to-date
 
-- **Docker & Docker Compose**: For running PostgreSQL and MinIO locally
+- **Docker & Docker Compose**: For running PostgreSQL and an S3-compatible service locally
   - Docker Desktop or Docker Engine v20.10+
   - Docker Compose v1.29.0+ (includes `--wait` flag support)
 
@@ -73,14 +73,13 @@ cd mmmpm
 ```
 
 This script:
-- Starts PostgreSQL and MinIO containers
+- Starts containers with PostgreSQL and an S3-compatible service ([SeaweedFS](https://github.com/seaweedfs/seaweedfs))
 - Waits for services to be healthy
 - Displays connection information
 
 **Services started:**
 - **PostgreSQL**: `postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry`
-- **MinIO Console**: http://localhost:9001 (credentials: `mmmpm` / `mmmpm_dev_password`)
-- **MinIO API**: http://localhost:9000
+- **S3**: http://localhost:9000, with the bucket `files` (credentials: `mmmpm` / `mmmpm_dev_password`)
 
 ### 2. Running the Server
 
@@ -158,7 +157,9 @@ cargo test -p mmmpm-common
 # Run with output
 cargo test -- --nocapture
 
-# Run the server tests, which need PostgreSQL (MMMPM_TEST_DATABASE_URL selects another database)
+# Run the server tests, which need the services of docker/compose.yml. MMMPM_TEST_DATABASE_URL
+# selects another database, and MMMPM_TEST_STORAGE another bucket, such as s3://my-bucket together
+# with AWS_ENDPOINT, AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
 cargo test -p mmmpm-server -- --ignored
 
 # Run the client tests that need PostgreSQL, or mimium-cli (set MMMPM_MIMIUM_CLI if it is not in PATH)
@@ -203,7 +204,7 @@ docker compose -f docker/compose.yml ps
 
 # View logs
 docker compose -f docker/compose.yml logs postgres
-docker compose -f docker/compose.yml logs minio
+docker compose -f docker/compose.yml logs s3
 
 # Stop all services
 docker compose -f docker/compose.yml down
@@ -227,22 +228,24 @@ SELECT * FROM works;
 SELECT digest, version, yanked FROM releases;
 ```
 
-### Accessing MinIO
+### Using the S3 service
 
-**Console UI**: http://localhost:9001
-- Login with credentials: `mmmpm` / `mmmpm_dev_password`
-- View and manage buckets
+The server uses the bucket `files` with these settings:
 
-**CLI** (if installed):
 ```bash
-# Configure mc alias
-mc alias set minio http://localhost:9000 mmmpm mmmpm_dev_password
+export AWS_ENDPOINT=http://localhost:9000 AWS_ALLOW_HTTP=true AWS_REGION=us-east-1
+export AWS_ACCESS_KEY_ID=mmmpm AWS_SECRET_ACCESS_KEY=mmmpm_dev_password
+MMMPM_STORAGE=s3://files cargo run -p mmmpm-server
+```
 
-# List buckets
-mc ls minio/
+### Testing the deployment
 
-# View bucket contents
-mc ls minio/bucket-name
+[deploy/test/run.sh](deploy/test/run.sh) starts the [production setup](docs/ops/deployment.md) with HTTPS on `localhost`, publishes a package, deletes everything except the backup, and restores it. It needs the ports 80 and 443:
+
+```bash
+cargo build -p mmmpm-client
+deploy/test/run.sh local target/debug/mmmpm    # files in a volume
+deploy/test/run.sh s3 target/debug/mmmpm       # files in an S3-compatible service
 ```
 
 ## Troubleshooting
@@ -254,8 +257,7 @@ docker ps
 
 # Check for port conflicts
 lsof -i :5432  # PostgreSQL
-lsof -i :9000  # MinIO API
-lsof -i :9001  # MinIO Console
+lsof -i :9000  # S3
 
 # Clean up and restart
 docker compose -f docker/compose.yml down -v
@@ -307,7 +309,7 @@ Shared utilities used by server, client, and signer:
 Registry server providing HTTP API for package management:
 - Built with Actix-web
 - PostgreSQL backend with SQLx
-- S3-compatible object storage (MinIO/AWS S3)
+- S3-compatible object storage (such as Cloudflare R2 or AWS S3)
 - API endpoints for package operations, releases, and label management
 
 ### `client` (mmmpm-client)

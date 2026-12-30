@@ -16,8 +16,7 @@ done
 
 echo "Development services are ready!"
 echo "PostgreSQL: postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry"
-echo "MinIO Console: http://localhost:9001 (mmmpm / mmmpm_dev_password)"
-echo "MinIO API: http://localhost:9000"
+echo "S3: http://localhost:9000, bucket files (mmmpm / mmmpm_dev_password)"
 echo ""
 echo "To run the server: cargo run -p mmmpm-server"
 echo "To run the client: cargo run -p mmmpm-client -- <args>"
