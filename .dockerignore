@@ -1,0 +1,6 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!migration
+!deploy/backup/backup.sh

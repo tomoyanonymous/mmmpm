@@ -1,5 +1,7 @@
 # Operations Documentation
 
+[Run a registry](deployment.md) describes the installation, backups, monitoring and updates.
+
 ## Commands for the operator
 
 `mmmpm-server` without arguments runs the registry. The other commands change the registry directly, and need the same environment variables as the server, above all `DATABASE_URL`, `MMMPM_REGISTRY_URL` and `MMMPM_STORAGE`. The server can keep running. See [ADR-0008](../adr/0008-yanking-and-removal.md).
@@ -41,11 +43,3 @@ See [ADR-0009](../adr/0009-protection-against-abuse.md). An empty variable count
 - Run only one server process. The counters for the limits are in its memory.
 - The server sends requests to `challenges.cloudflare.com`, and needs the CA certificates of the system for that.
 - `MMMPM_TURNSTILE_VERIFY_URL` replaces the address for checking answers, for tests. Cloudflare has [keys for tests](https://developers.cloudflare.com/turnstile/troubleshooting/testing/), which always succeed or fail.
-
-## Plans
-
-This directory will contain:
-- Deployment guides
-- Infrastructure setup
-- Operational procedures
-- Monitoring and maintenance guides

@@ -34,7 +34,7 @@ The signed sizes are limited to 10 MiB for the package archive, [like on crates.
 
 ### Storage
 
-The server uses the [`object_store`](https://docs.rs/object_store/latest/object_store/) crate, which has one interface for S3-compatible services, local directories, and memory. A local directory is the default, so a small registry and the tests need no further service. MinIO is only necessary to try the S3 interface.
+The server uses the [`object_store`](https://docs.rs/object_store/latest/object_store/) crate, which has one interface for S3-compatible services, local directories, and memory. A local directory is the default, so a small registry and the tests need no further service. An S3-compatible service is only necessary to try the S3 interface.
 
 ## Alternatives
 

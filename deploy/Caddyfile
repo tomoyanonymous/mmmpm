@@ -1,0 +1,5 @@
+# Caddy gets a certificate for the domain by itself, and redirects http to https.
+{$MMMPM_DOMAIN} {
+	log
+	reverse_proxy server:8080
+}

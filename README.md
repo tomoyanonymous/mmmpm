@@ -257,7 +257,7 @@ We welcome contributions! See [Development Guide](./Development.md) for environm
 
 The client comes first: local dependencies, `mmmpm play` and git dependencies (done), then the registry milestones below.
 
-- M0 (scaffolding): workspace compiles; docker-compose for postgres + minio; basic server health endpoint
+- M0 (scaffolding): workspace compiles; docker-compose for postgres + S3-compatible storage; basic server health endpoint
 - M1 (read-only registry): read endpoints for works/releases/labels/label-states/label-releases; store & query in postgres
 - M2 (publish with signature verification): POST publish endpoints; signature verification in `crates/common`; label state policy (threshold=1)
 - M3 (client install & verify): client fetch/verify/download/sha verify; local cache
