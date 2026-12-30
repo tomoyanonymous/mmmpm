@@ -3,7 +3,7 @@
 use crate::error::{FileError, FileOperation};
 use crate::plugin::{require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, LOCK_FILE, PACKAGES_DIR};
-use crate::resolve::{resolve, PackageSource, Resolution, ResolveError, ResolvedPackage};
+use crate::resolve::{resolve, PackageSource, Resolution, ResolveError, ResolvedPackage, Unlocked};
 use mmmpm_common::{module_name, PackageLock, LOCK_FORMAT_VERSION};
 use std::fs;
 use std::io;
@@ -40,7 +40,7 @@ pub async fn install_project(
     allow_plugins: bool,
 ) -> Result<Resolution, InstallError> {
     let manifest = read_manifest(project_root)?;
-    let resolution = resolve(project_root, &manifest, registry, &[]).await?;
+    let resolution = resolve(project_root, &manifest, registry, Unlocked::Nothing).await?;
     allow_plugins_of(&resolution, allow_plugins)?;
     install_resolution(project_root, &resolution)?;
     Ok(resolution)

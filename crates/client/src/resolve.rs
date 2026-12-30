@@ -216,6 +216,58 @@ impl ResolvedPackage {
     }
 }
 
+/// Packages for which newer versions are looked up, whatever the lock file says
+#[derive(Debug, Clone, Copy)]
+pub enum Unlocked<'a> {
+    Nothing,
+    Packages(&'a [&'a str]),
+    Everything,
+}
+
+impl Unlocked<'_> {
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Packages(names) => names.contains(&name),
+            Self::Everything => true,
+        }
+    }
+
+    /// Names of the packages, unless all are unlocked
+    pub fn names(&self) -> BTreeSet<String> {
+        match self {
+            Self::Nothing | Self::Everything => BTreeSet::new(),
+            Self::Packages(names) => names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+}
+
+/// Lock file without the commits of the git packages that are unlocked.
+///
+/// Packages from one repository share its commit, so they are unlocked together. Packages from a
+/// registry stay, because their owners are still checked.
+fn unlock_commits(lock: PackageLock, unlocked: Unlocked) -> PackageLock {
+    let sources = |package: &LockedPackage| {
+        std::iter::once(package.source.clone())
+            .chain(package.other_sources.iter().cloned())
+            .collect::<BTreeSet<_>>()
+    };
+    let released: BTreeSet<String> = lock
+        .packages
+        .iter()
+        .filter(|package| package.commit.is_some() && unlocked.contains(&package.name))
+        .flat_map(sources)
+        .collect();
+    PackageLock {
+        packages: lock
+            .packages
+            .into_iter()
+            .filter(|package| sources(package).is_disjoint(&released))
+            .collect(),
+        ..lock
+    }
+}
+
 /// Resolved packages by package name
 pub type Resolution = BTreeMap<String, ResolvedPackage>;
 
@@ -230,12 +282,12 @@ struct Found {
 ///
 /// Tags and versions stay as recorded in the lock file while they fit the manifest. `registry`
 /// selects the registry of a project that does not use one yet. The packages in `unlocked` get the
-/// newest versions from the registry, whatever the lock file says.
+/// newest versions from the registry, and the commits to which their git tags point now.
 pub async fn resolve(
     project_root: &Path,
     manifest: &PackageManifest,
     registry: Option<&str>,
-    unlocked: &[&str],
+    unlocked: Unlocked<'_>,
 ) -> Result<Resolution, ResolveError> {
     let project = ResolvedPackage {
         manifest: manifest.clone(),
@@ -246,7 +298,7 @@ pub async fn resolve(
     };
     let mimium = Mimium::select();
     check_mimium(manifest, &mimium)?;
-    let lock = read_lock(project_root)?;
+    let lock = unlock_commits(read_lock(project_root)?, unlocked);
     let found = resolve_dependencies(Found::default(), &manifest.name, &project, &lock)?;
     let found = Found {
         packages: check_local_packages(found.packages, &mimium)?,
@@ -303,7 +355,7 @@ async fn resolve_registry_packages(
     project_name: &str,
     registry: &Registry,
     lock: &PackageLock,
-    unlocked: &[&str],
+    unlocked: Unlocked<'_>,
     mimium: &Mimium,
 ) -> Result<Resolution, ResolveError> {
     let reserved = found

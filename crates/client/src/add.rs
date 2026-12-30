@@ -4,7 +4,7 @@ use crate::error::{FileError, FileOperation};
 use crate::install::{allow_plugins_of, install_resolution, InstallError};
 use crate::plugin::PluginError;
 use crate::project::{find_project_root, relative_path, ProjectError, MANIFEST_FILE};
-use crate::resolve::{resolve, ResolveError};
+use crate::resolve::{resolve, ResolveError, Unlocked};
 use mmmpm_common::{validate_package_name, GitReference, PackageNameError};
 use semver::{Comparator, Op, Version, VersionReq};
 use std::fs;
@@ -149,15 +149,19 @@ async fn add_dependency(
     let manifest_path = project_root.join(MANIFEST_FILE);
     let current = fs::read_to_string(&manifest_path)
         .map_err(FileError::at(FileOperation::Read, &manifest_path))?;
+    let names = [package_name];
     let (requested, unlocked) = match &dependency {
-        Added::Fixed(value) => (value.clone(), None),
-        Added::Newest => (VersionReq::STAR.to_string().into(), Some(package_name)),
+        Added::Fixed(value) => (value.clone(), Unlocked::Nothing),
+        Added::Newest => (
+            VersionReq::STAR.to_string().into(),
+            Unlocked::Packages(&names),
+        ),
     };
     let updated = with_dependency(&current, package_name, requested)?;
 
     // Resolve before writing, so that a failure leaves the manifest as it was.
     let manifest = toml::from_str(&updated).map_err(AddError::ParseUpdatedManifest)?;
-    let resolution = resolve(project_root, &manifest, registry, unlocked.as_slice()).await?;
+    let resolution = resolve(project_root, &manifest, registry, unlocked).await?;
     let added = &resolution[package_name];
     let updated = match dependency {
         Added::Fixed(_) => updated,

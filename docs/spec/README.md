@@ -34,7 +34,7 @@ This document collects API proposals, data formats, signatures, verification rul
 
 ### Git dependencies
 - A dependency is the package at the root of a repository: `{ git = "<url>", tag = "<tag>" }` or `{ git = "<url>", rev = "<commit>" }`. Exactly one of `tag` and `rev` is required, and `rev` is a full hash. Branches are not accepted, because they move by design.
-- `mmmpm.lock` records the commit. A tag is looked up only when the lock has no commit for the same URL and tag. If dependencies select one commit in different ways, such as by two tags, the lock keeps all of them in `other_sources`.
+- `mmmpm.lock` records the commit. A tag is looked up only when the lock has no commit for the same URL and tag. If dependencies select one commit in different ways, such as by two tags, the lock keeps all of them in `other_sources`. `mmmpm update` looks up the tags again.
 - The URL cannot be a relative path, because the lock file and the cache identify a repository by its URL. Use a `path` dependency instead.
 - A `path` dependency inside a git package has to stay in the repository. It is locked with the same commit and its `subdirectory`.
 - One commit is downloaded per package, without the history, to `~/.mmmpm/cache/git/<repository>/<commit>`.
@@ -214,10 +214,11 @@ Commands:
 - `mmmpm add <package-name> --git <url> (--tag <tag> | --rev <commit>)`
 - `mmmpm add <package-name> [<version requirement>] [--registry <url>]`
 - `mmmpm install [--registry <url>]` (dependencies of the current project)
+- `mmmpm update [<package-name>...]` (newer versions within the requirements, and moved git tags)
 - `mmmpm play [file] [-- <mimium-cli options>]`
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm key new | show | remember | forget`
-- `add`, `install` and `play` accept `--allow-plugins`, which allows native plugins without a question
+- `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)
 - `mmmpm label list`

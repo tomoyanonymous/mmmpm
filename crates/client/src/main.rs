@@ -10,6 +10,7 @@ use mmmpm_client::key::{
 };
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_client::publish::{handle_publish, PublishError};
+use mmmpm_client::update::{handle_update, UpdateError};
 use mmmpm_common::{GitDependency, GitReferenceError};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -25,6 +26,8 @@ enum CommandError {
     Add(#[from] AddError),
     #[error(transparent)]
     Install(#[from] InstallError),
+    #[error(transparent)]
+    Update(#[from] UpdateError),
     #[error(transparent)]
     Play(#[from] PlayError),
     #[error(transparent)]
@@ -81,6 +84,14 @@ enum Commands {
         /// Registry URL, for a project that does not use a registry yet
         #[arg(short, long)]
         registry: Option<String>,
+        /// Allow the native plugins of the packages, which run with all your rights
+        #[arg(long)]
+        allow_plugins: bool,
+    },
+    /// Update the dependencies within the requirements in mmmpm.toml
+    Update {
+        /// Packages to update, instead of all
+        names: Vec<String>,
         /// Allow the native plugins of the packages, which run with all your rights
         #[arg(long)]
         allow_plugins: bool,
@@ -217,6 +228,10 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             registry,
             allow_plugins,
         } => handle_install(registry.as_deref(), allow_plugins).await?,
+        Commands::Update {
+            names,
+            allow_plugins,
+        } => handle_update(&names, allow_plugins).await?,
         Commands::Play {
             file,
             allow_plugins,
