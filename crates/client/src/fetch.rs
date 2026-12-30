@@ -11,6 +11,7 @@ use crate::mimium::{Mimium, MimiumError};
 use crate::plugin::{select, PluginSystem};
 use crate::project::{read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError};
+use crate::resolve::Unlocked;
 use crate::solve::{solve, Conflict, Index, Requirement, Unsolved, Unsupported};
 use mmmpm_common::api::ReleaseSummary;
 use mmmpm_common::crypto::Digest;
@@ -126,7 +127,7 @@ struct KnownName {
 pub async fn fetch(
     registry: &Registry,
     lock: &PackageLock,
-    unlocked: &[&str],
+    unlocked: Unlocked<'_>,
     requirements: &[Requirement],
     reserved: BTreeMap<String, String>,
     mimium: &Mimium,
@@ -135,7 +136,7 @@ pub async fn fetch(
         reserved,
         locked: lock
             .registry_packages()
-            .filter(|(package, _)| !unlocked.contains(&package.name.as_str()))
+            .filter(|(package, _)| !unlocked.contains(&package.name))
             .map(|(package, _)| (package.name.clone(), package.version.clone()))
             .collect(),
         ..Index::default()

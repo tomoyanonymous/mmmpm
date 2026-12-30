@@ -123,6 +123,31 @@ fn versions_follow_the_requirements() {
 
 #[test]
 #[ignore = "needs PostgreSQL"]
+fn update_stays_within_the_requirements() {
+    let registry = registry_with_synth("update");
+    let update = |args: &[&str]| {
+        let output = registry.mmmpm("bob", "app", &[&["update"], args].concat());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    set_dependencies(&registry, "my-reverb = \"^0.1\"\nmy-synth = \"^0.1\"\n");
+    // Without a lock file, this is an installation.
+    assert_eq!(update(&[]), "Added my-reverb 0.1.0\nAdded my-synth 0.1.0\n");
+    publish_reverb(&registry, "0.1.1");
+    publish_reverb(&registry, "0.2.0");
+
+    assert_eq!(update(&["my-synth"]), "Everything is up to date\n");
+    assert_eq!(update(&["my-reverb"]), "Updated my-reverb 0.1.0 -> 0.1.1\n");
+    assert_eq!(
+        locked_versions(&registry),
+        ["my-reverb 0.1.1", "my-synth 0.1.0"]
+    );
+    publish_reverb(&registry, "0.1.2");
+    assert_eq!(update(&[]), "Updated my-reverb 0.1.1 -> 0.1.2\n");
+}
+
+#[test]
+#[ignore = "needs PostgreSQL"]
 fn package_has_one_source() {
     let registry = registry_with_synth("sources");
     set_dependencies(

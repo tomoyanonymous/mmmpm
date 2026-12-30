@@ -131,6 +131,33 @@ fn moved_tag_is_ignored_until_the_lock_is_removed() {
 }
 
 #[test]
+fn update_follows_a_moved_tag() {
+    let workspace = Workspace::new();
+    workspace.package("app", &workspace.dependency("tag = \"v1\""));
+    workspace.install();
+    let update = |args: &[&str]| {
+        let output = workspace.run(&[&["update"], args].concat());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(update(&[]), "Everything is up to date\n");
+
+    // The package in the directory of the repository moves with it.
+    write(workspace.path("synth/synth.mmm"), "pub fn value(){ 2.0 }\n");
+    let moved = workspace.commit("v1");
+    let text = update(&["tuning"]);
+    assert!(text.contains("Updated synth 0.1.0 ("), "{text}");
+    assert!(text.contains("Updated tuning 0.1.0 ("), "{text}");
+    assert!(workspace.installed("synth").contains("2.0"));
+    assert_eq!(workspace.lock().matches(&moved).count(), 2);
+
+    let lock = workspace.lock();
+    let error = stderr_of_failure(workspace.run(&["update", "unknown"]));
+    assert!(error.contains("'unknown' is not in mmmpm.lock"), "{error}");
+    assert_eq!(workspace.lock(), lock);
+}
+
+#[test]
 fn add_git_updates_manifest_only_on_success() {
     let workspace = Workspace::new();
     let commit = workspace.git(&["rev-parse", "HEAD"]);

@@ -97,11 +97,21 @@ This command:
 2. Links the entry file of each package into `mmmpm_packages/`. Do not commit this directory.
 3. Writes the resolved packages to `mmmpm.lock`
 
-`mmmpm.lock` records the commit of each git package, and the exact release and the owner of each package from a registry. Commit this file, so that everyone gets the same code even if a tag is moved or a new version is published later. To follow a moved tag, delete `mmmpm.lock` and install again. To update a package from a registry, add it again.
+`mmmpm.lock` records the commit of each git package, and the exact release and the owner of each package from a registry. Commit this file, so that everyone gets the same code even if a tag is moved or a new version is published later. To get newer versions, use [`mmmpm update`](#update-the-dependencies).
 
 If the owner of a package changed in a way that the previous owner did not sign, mmmpm stops instead of installing new versions. Deleting `mmmpm.lock` also removes this protection.
 
 Packages from git and from registries are downloaded once, into `~/.mmmpm/cache`. Set `MMMPM_CACHE_DIR` to use another directory.
+
+### Update the dependencies
+```bash
+mmmpm update              # update all packages
+mmmpm update my-delay     # update only this package
+```
+
+Packages from a registry get the newest versions that the requirements in `mmmpm.toml` allow. A requirement such as `^1.0` never leads to 2.0; to get that, run `mmmpm add my-delay` again. Packages from git get the commit to which their tag points now, together with all other packages from the same repository and tag.
+
+If you name a package, the others keep their versions, unless the new version needs a newer one of them. mmmpm prints what changed.
 
 ### Play a project
 ```bash
@@ -173,12 +183,12 @@ mimium = ">=4.1"
 
 Both lines have to be above `[dependencies]`.
 
-`add`, `install` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add` and `install` skip this check. Only packages with [native plugins](#native-plugins) need it to be installed first.
+`add`, `install`, `update` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add`, `install` and `update` skip this check. Only packages with [native plugins](#native-plugins) need it to be installed first.
 
 ### Native plugins
 A package can contain a plugin for mimium that is written in Rust. This needs mimium 4.2.0 or newer.
 
-A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins`, with one file for each plugin. In a script without a terminal, `--allow-plugins` of `add`, `install` and `play` allows the plugins. For a project or package in a local directory, mmmpm does not ask again when the file changes. This lets you rebuild your own plugin, but a plugin that someone else changes in a repository also runs after `git pull`.
+A plugin runs with all your rights, so mmmpm asks before it uses one for the first time, and again when an update changes the plugin. Your answers are in `~/.mmmpm/allowed-plugins`, with one file for each plugin. In a script without a terminal, `--allow-plugins` of `add`, `install`, `update` and `play` allows the plugins. For a project or package in a local directory, mmmpm does not ask again when the file changes. This lets you rebuild your own plugin, but a plugin that someone else changes in a repository also runs after `git pull`.
 
 mmmpm selects a version of the package that has a plugin for your system and your version of mimium. If you use another version of mimium later, the plugin in `mmmpm.lock` may not fit any more. mmmpm then stops with an error.
 
