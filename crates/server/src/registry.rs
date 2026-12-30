@@ -2,13 +2,15 @@
 
 use crate::entity::{name_record, release, release_file, work, yank, Signatures};
 use crate::error::RegistryError;
+use crate::protection::{check_not_paused, Protection};
 use crate::storage::{path, Storage, StoredFile};
+use crate::throttle::{Action, Throttle};
 use crate::upload::ReceivedFiles;
 use chrono::{DateTime, Utc};
 use mmmpm_common::api::{Limits, ReleaseSummary, Work};
-use mmmpm_common::crypto::Digest;
+use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::Envelope;
-use mmmpm_common::name_record::{NameHistory, NameRecord};
+use mmmpm_common::name_record::{InvalidRecord, NameHistory, NameRecord};
 use mmmpm_common::release::{Release, VerifiedRelease};
 use mmmpm_common::yank::Yank;
 use mmmpm_common::{module_name, validate_package_name};
@@ -20,6 +22,19 @@ use sea_orm::{
 };
 use semver::{BuildMetadata, Version};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Largest size of a signed name record or yank statement in bytes
+const MAX_STATEMENT_SIZE: usize = 16 * 1024;
+
+/// Result of the check of a name record
+enum RecordCheck {
+    Before,
+    /// First record of a name, signed with this key
+    First(PublicKey),
+    /// Record that belongs at this position of the chain
+    Next(i32),
+}
 
 /// Whether published data was new
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +69,8 @@ pub struct Registry {
     pub(crate) storage: Storage,
     limits: Limits,
     download_url: Option<String>,
+    pub(crate) protection: Protection,
+    pub(crate) throttle: Arc<Throttle>,
 }
 
 impl Registry {
@@ -68,12 +85,19 @@ impl Registry {
             storage,
             limits: Limits::default(),
             download_url: None,
+            protection: Protection::default(),
+            throttle: Arc::default(),
         }
     }
 
     /// Change the size limits.
     pub fn with_limits(self, limits: Limits) -> Self {
         Self { limits, ..self }
+    }
+
+    /// Change the settings against misuse.
+    pub fn with_protection(self, protection: Protection) -> Self {
+        Self { protection, ..self }
     }
 
     /// Let clients download files from `url`, a public address of the storage.
@@ -99,6 +123,7 @@ impl Registry {
 
     /// Register a name, or pass it on to other keys.
     pub async fn publish_name_record(&self, envelope: &Envelope) -> Result<Stored, RegistryError> {
+        check_statement_size(envelope)?;
         let opened = envelope.open::<NameRecord>()?;
         let digest = opened.digest();
         check_key_hints(envelope)?;
@@ -111,6 +136,16 @@ impl Registry {
             return Err(RegistryError::ResetForbidden);
         }
 
+        // Checked before the name is locked too, so that requests without a valid signature cannot
+        // wait for the lock and use up the connections to the database.
+        if let Some(work) = work::Entity::find()
+            .filter(work::Column::Name.eq(&record.name))
+            .one(&self.db)
+            .await?
+        {
+            self.check_name_record(&self.db, &work, envelope).await?;
+        }
+
         // An error drops the transaction, and with it the new row for the name.
         let transaction = self.db.begin().await?;
         let work = claim_name(&transaction, &record.name).await?;
@@ -120,39 +155,60 @@ impl Registry {
                 existing: work.name,
             });
         }
-        check_not_blocked(&work)?;
-        if name_record::Entity::find_by_id(digest.to_string())
-            .one(&transaction)
+        let position = match self
+            .check_name_record(&transaction, &work, envelope)
             .await?
-            .is_some()
         {
-            return Ok(Stored::Before(digest));
-        }
-        let position = match latest_record(&transaction, work.id).await? {
-            None => {
-                NameHistory::verify(&self.url, &record.name, std::slice::from_ref(envelope))?;
+            RecordCheck::Before => return Ok(Stored::Before(digest)),
+            RecordCheck::First(key) => {
+                self.admit_new_name(&transaction, &key).await?;
                 0
             }
-            Some(last) => {
-                let position = last.position + 1;
-                let latest = trusted_history(&work.name, last)?;
-                match record.previous {
-                    None => return Err(RegistryError::NameTaken(record.name)),
-                    Some(previous) if previous != latest.owner() => {
-                        return Err(RegistryError::RecordNotLatest {
-                            name: record.name,
-                            latest: latest.owner(),
-                        })
-                    }
-                    Some(_) => latest.check_next(&self.url, envelope)?,
-                }
+            RecordCheck::Next(position) => {
+                self.count(Action::NextNameRecord, &work.name)?;
                 position
             }
         };
-
         add_name_record(&transaction, &work, position, envelope).await?;
         transaction.commit().await?;
         Ok(Stored::New(digest))
+    }
+
+    async fn check_name_record(
+        &self,
+        db: &impl ConnectionTrait,
+        work: &work::Model,
+        envelope: &Envelope,
+    ) -> Result<RecordCheck, RegistryError> {
+        check_not_blocked(work)?;
+        let opened = envelope.open::<NameRecord>()?;
+        if name_record::Entity::find_by_id(opened.digest().to_string())
+            .one(db)
+            .await?
+            .is_some()
+        {
+            return Ok(RecordCheck::Before);
+        }
+        let record = opened.parse_unverified()?;
+        let Some(last) = latest_record(db, work.id).await? else {
+            NameHistory::verify(&self.url, &record.name, std::slice::from_ref(envelope))?;
+            return opened.signer(&record.keys).map(RecordCheck::First).ok_or(
+                RegistryError::NextNameRecord(InvalidRecord::NotSignedByNewKey),
+            );
+        };
+        let position = last.position + 1;
+        let latest = trusted_history(&work.name, last)?;
+        match record.previous {
+            None => Err(RegistryError::NameTaken(record.name)),
+            Some(previous) if previous != latest.owner() => Err(RegistryError::RecordNotLatest {
+                name: record.name,
+                latest: latest.owner(),
+            }),
+            Some(_) => {
+                latest.check_next(&self.url, envelope)?;
+                Ok(RecordCheck::Next(position))
+            }
+        }
     }
 
     /// Check everything about a release except its files.
@@ -217,6 +273,7 @@ impl Registry {
 
     /// Withdraw a release, or allow it again.
     pub async fn publish_yank(&self, envelope: &Envelope) -> Result<Stored, RegistryError> {
+        check_statement_size(envelope)?;
         check_key_hints(envelope)?;
         let opened = envelope.open::<Yank>()?;
         let digest = opened.digest();
@@ -224,35 +281,16 @@ impl Registry {
         validate_package_name(&claimed.name)?;
         check_time(&claimed.created_at)?;
 
+        // Before the lock too, for the same reason as for name records
+        let work = find_work(&self.db, &claimed.name).await?;
+        check_yank(&self.db, &work, envelope).await?;
+
         let transaction = self.db.begin().await?;
         let work = lock_work(&transaction, &claimed.name).await?;
-        if yank::Entity::find_by_id(digest.to_string())
-            .one(&transaction)
-            .await?
-            .is_some()
-        {
+        let Some((statement, release)) = check_yank(&transaction, &work, envelope).await? else {
             return Ok(Stored::Before(digest));
-        }
-        check_not_blocked(&work)?;
-        let owner = current_owner(&transaction, &work).await?;
-        if claimed.name_record != owner.owner() {
-            return Err(RegistryError::OwnerNotLatest {
-                name: work.name,
-                latest: owner.owner(),
-            });
-        }
-        let statement = opened
-            .verify(owner.keys(&owner.owner()).unwrap_or_default())
-            .map_err(RegistryError::Yank)?;
-        let release = release::Entity::find_by_id(statement.release.to_string())
-            .filter(release::Column::WorkId.eq(work.id))
-            .one(&transaction)
-            .await?
-            .ok_or(RegistryError::UnknownRelease(statement.release))?;
-        check_not_removed(&work.name, &release)?;
-        if release.last_yank != statement.previous.map(|previous| previous.to_string()) {
-            return Err(RegistryError::YankNotLatest);
-        }
+        };
+        self.count(Action::Yank, &work.name)?;
 
         yank::ActiveModel {
             digest: Set(digest.to_string()),
@@ -290,6 +328,7 @@ impl Registry {
             return Ok(ReleaseCheck::Before(digest));
         }
         check_not_blocked(work)?;
+        check_not_paused(db).await?;
         let history = current_owner(db, work).await?;
         if opened.parse_unverified()?.name_record != history.owner() {
             return Err(RegistryError::OwnerNotLatest {
@@ -302,6 +341,7 @@ impl Registry {
         check_time(&release.created_at)?;
         self.limits.check(&release.artifacts)?;
         check_dependencies(db, release).await?;
+        self.check_space(db, work, &release.artifacts).await?;
 
         let same_version = release::Entity::find()
             .filter(release::Column::WorkId.eq(work.id))
@@ -522,6 +562,56 @@ fn check_not_removed(name: &str, release: &release::Model) -> Result<(), Registr
 }
 
 /// Latest name record of a name
+/// Check a yank statement, and find its release. Returns `None` if it was published before.
+async fn check_yank(
+    db: &impl ConnectionTrait,
+    work: &work::Model,
+    envelope: &Envelope,
+) -> Result<Option<(Yank, release::Model)>, RegistryError> {
+    let opened = envelope.open::<Yank>()?;
+    if yank::Entity::find_by_id(opened.digest().to_string())
+        .one(db)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    check_not_blocked(work)?;
+    let owner = current_owner(db, work).await?;
+    let claimed = opened.parse_unverified().map_err(RegistryError::Yank)?;
+    if claimed.name_record != owner.owner() {
+        return Err(RegistryError::OwnerNotLatest {
+            name: work.name.clone(),
+            latest: owner.owner(),
+        });
+    }
+    let statement = opened
+        .verify(owner.keys(&owner.owner()).unwrap_or_default())
+        .map_err(RegistryError::Yank)?;
+    let release = release::Entity::find_by_id(statement.release.to_string())
+        .filter(release::Column::WorkId.eq(work.id))
+        .one(db)
+        .await?
+        .ok_or(RegistryError::UnknownRelease(statement.release))?;
+    check_not_removed(&work.name, &release)?;
+    if release.last_yank != statement.previous.map(|previous| previous.to_string()) {
+        return Err(RegistryError::YankNotLatest);
+    }
+    Ok(Some((statement, release)))
+}
+
+/// Check the size of a payload without files. Everyone reads all name records of a package, so
+/// they have to stay small.
+fn check_statement_size(envelope: &Envelope) -> Result<(), RegistryError> {
+    let size = serde_json::to_vec(envelope).map_or(usize::MAX, |json| json.len());
+    if size > MAX_STATEMENT_SIZE {
+        return Err(RegistryError::Request(format!(
+            "The envelope has more than {MAX_STATEMENT_SIZE} bytes"
+        )));
+    }
+    Ok(())
+}
+
 async fn current_owner(
     db: &impl ConnectionTrait,
     work: &work::Model,

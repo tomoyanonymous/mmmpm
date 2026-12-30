@@ -181,6 +181,7 @@ mmmpm publish              # sign and publish
 ```
 
 - The first version registers the name of the package for your key. This and every published version are permanent, but you can [withdraw a version](#withdraw-a-version).
+- A registry can ask you to confirm a new key once in your browser, to keep out automatic registrations. `mmmpm publish` shows the address and waits. Without a terminal, it stops: open the address, and publish again.
 - Hidden files and files that git ignores are not published.
 - A published package can only depend on packages in the same registry.
 

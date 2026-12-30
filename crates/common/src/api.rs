@@ -41,6 +41,12 @@ pub struct ReleaseSummary {
     pub last_yank: Option<Digest>,
 }
 
+/// Whether a key can register names
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStatus {
+    pub confirmed: bool,
+}
+
 /// Size limits of the files of a release in bytes, which the operator of a registry chooses
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {

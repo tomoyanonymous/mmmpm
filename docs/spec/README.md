@@ -83,6 +83,8 @@ Base path: `/v1`
 - `GET /v1/releases/{release_digest}` → full release payload + author signature
 - `GET /v1/blobs/{digest}` → content of a file, or a redirect (307) to it
 - `GET /v1/limits` → size limits of the registry in bytes: `package` for the archive, `release` for all files of a release
+- `GET /v1/keys/{key}` → `{ "confirmed": true }` if the key can register names
+- `GET /confirm?key={key}` → page on which a person confirms a key in the browser (without `/v1`)
 - `GET /v1/labels/{label_pubkey}` → label profile + latest_state_digest
 - `GET /v1/label-states/{state_digest}` → label state payload + signature + prev_state_digest
 - `GET /v1/label-releases/{label_release_digest}` → label release (curation manifest) + label signature
@@ -104,12 +106,17 @@ An error has the form `{ "code": "name_taken", "message": "..." }`:
 | Status | Meaning |
 |---|---|
 | 400 | The request cannot be read |
-| 403 | A name record with `reset`, which only the operator can add, without an endpoint (`reset_forbidden`), or a name that the operator blocked (`name_blocked`) |
+| 403 | A name record with `reset`, which only the operator can add, without an endpoint (`reset_forbidden`), a name that the operator blocked (`name_blocked`), or a new name with a key that nobody confirmed (`key_not_confirmed`) |
 | 404 | The name or the release is not registered |
+| 408 | The upload stopped or was too slow (`too_slow`) |
 | 409 | The name has an owner (`name_taken`), the version exists (`version_exists`), or the name record or the yank statement is not the latest one (`name_record_not_latest`, `yank_not_latest`) |
 | 410 | The operator removed the release. The message has the reason |
-| 413 | The signed sizes exceed the limits of the registry |
+| 413 | The signed sizes exceed the limits of the registry, or the package has too many files in total (`package_full`) |
 | 422 | The content or a signature is not valid, or the files are not those of the release |
+| 429 | Too many requests (`rate_limited`, with the header `Retry-After` in seconds), or too many releases at the same time (`too_many_uploads`) |
+| 502 | The answer of Turnstile could not be checked (`confirmation_failed`) |
+| 503 | The operator paused the registry (`paused`). The message has the reason |
+| 507 | The registry has no space for more files (`registry_full`) |
 
 The endpoints for name records, releases, yank statements and files are implemented.
 
@@ -207,6 +214,8 @@ Tables (high-level):
 - `yanks(digest PK, release FK, payload, signatures, created_at)`
 - `release_files(release FK, file, size)`. The rows of a removed release stay until its files are deleted
 - `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, last_yank, removed_at, removed_reason, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
+- `confirmed_keys(key PK, created_at)`
+- `pauses(id PK, reason, created_at)`, with at most one row
 - `labels(pubkey PK, created_at)`
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`
 - `label_releases(digest PK, label_pubkey FK, payload, signatures, issued_at)`

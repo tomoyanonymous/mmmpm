@@ -7,7 +7,7 @@ use actix_web::http::{header, Method, StatusCode};
 use actix_web::{test, web, App};
 use ed25519_dalek::SigningKey;
 use migration::{Migrator, MigratorTrait};
-use mmmpm_common::api::{ApiError, Published, Work};
+use mmmpm_common::api::{ApiError, KeyStatus, Published, Work};
 use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::{Envelope, Payload};
 use mmmpm_common::name_record::{NameHistory, NameRecord, NameRecordVersion};
@@ -16,7 +16,7 @@ use mmmpm_common::release::{
     VerifiedRelease,
 };
 use mmmpm_common::yank::{Yank, YankVersion};
-use mmmpm_server::{configure, Limits, Registry, Storage};
+use mmmpm_server::{configure, Limits, Protection, Registry, Storage, Turnstile};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbConn};
 use serde::de::DeserializeOwned;
 
@@ -63,6 +63,15 @@ impl TestRegistry {
             db,
             schema,
             directory,
+        }
+    }
+
+    /// The same registry with other settings against misuse
+    fn protected(self, protection: Protection) -> Self {
+        let registry = self.registry.get_ref().clone().with_protection(protection);
+        Self {
+            registry: web::Data::new(registry),
+            ..self
         }
     }
 
@@ -957,5 +966,325 @@ async fn migration_finds_the_files_of_earlier_releases() {
         .await
         .unwrap();
     assert_eq!((removal.releases, removal.deleted), (1, 1));
+    server.remove().await;
+}
+
+/// Answers like Turnstile: only the token `person` is right, and only for the expected action.
+async fn check_token(question: web::Json<serde_json::Value>) -> web::Json<serde_json::Value> {
+    if question["secret"] != "secret" {
+        return web::Json(
+            serde_json::json!({ "success": false, "error-codes": ["invalid-input-secret"] }),
+        );
+    }
+    let action = if question["response"] == "other-page" {
+        "login"
+    } else {
+        "confirm-key"
+    };
+    let success = question["response"] != "bot";
+    web::Json(serde_json::json!({ "success": success, "action": action, "error-codes": [] }))
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn new_key_is_confirmed_by_a_person_once() {
+    let checker = actix_web::HttpServer::new(|| App::new().default_service(web::to(check_token)))
+        .workers(1)
+        .bind("127.0.0.1:0")
+        .unwrap();
+    let url = format!("http://{}/", checker.addrs()[0]);
+    let checker = checker.run();
+    let handle = checker.handle();
+    actix_web::rt::spawn(checker);
+    let turnstile = Turnstile::new("site\"key", "secret")
+        .unwrap()
+        .with_verify_url(url.clone());
+    let wrong = Turnstile::new("site", "wrong")
+        .unwrap()
+        .with_verify_url(url);
+    let server = TestRegistry::new("confirm").await;
+
+    // Without Turnstile, the page works, but keys do not stay confirmed.
+    let form = [("key", PublicKey::from(&key(1)).to_string())];
+    let request = test::TestRequest::post().uri("/confirm").set_form(form);
+    assert_eq!(server.request(request).await.0, StatusCode::OK);
+    let server = server.protected(Protection {
+        turnstile: Some(wrong),
+        ..Protection::default()
+    });
+    let form = [
+        ("key", PublicKey::from(&key(1)).to_string()),
+        ("cf-turnstile-response", "person".to_string()),
+    ];
+    let request = test::TestRequest::post().uri("/confirm").set_form(form);
+    let (status, page) = server.request(request).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(page.starts_with(b"<!DOCTYPE html>"));
+
+    let server = server.protected(Protection {
+        turnstile: Some(turnstile),
+        ..Protection::default()
+    });
+
+    let key = PublicKey::from(&key(1));
+    let claim = sign(&record("my-synth", 1, None), &[1]);
+    assert_eq!(
+        server.refuse(RECORD, &claim).await,
+        refusal(403, "key_not_confirmed")
+    );
+    let status = format!("/v1/keys/{key}");
+    let confirmed = || async { server.get::<KeyStatus>(&status).await.confirmed };
+    assert!(!confirmed().await);
+    let page = test::TestRequest::get().uri(&format!("/confirm?key={key}"));
+    let (code, page) = server.request(page).await;
+    let page = String::from_utf8(page.to_vec()).unwrap();
+    assert_eq!(code, StatusCode::OK);
+    assert!(
+        page.contains(&format!("name=\"key\" value=\"{key}\"")),
+        "{page}"
+    );
+    assert!(page.contains("data-sitekey=\"site&quot;key\""), "{page}");
+    let injected = test::TestRequest::get().uri("/confirm?key=%22%3E%3Cscript%3E");
+    let (code, answer) = server.request(injected).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(!String::from_utf8_lossy(&answer).contains("<script>"));
+
+    let answer = |token: &str| {
+        let form = [
+            ("key", key.to_string()),
+            ("cf-turnstile-response", token.to_string()),
+        ];
+        test::TestRequest::post().uri("/confirm").set_form(form)
+    };
+    for token in ["", "bot", "other-page"] {
+        assert_eq!(
+            server.request(answer(token)).await.0,
+            StatusCode::FORBIDDEN,
+            "{token}"
+        );
+    }
+    assert!(!confirmed().await);
+    for _ in 0..2 {
+        assert_eq!(server.request(answer("person")).await.0, StatusCode::OK);
+    }
+    assert!(confirmed().await);
+    let owner = server.publish(RECORD, &claim).await;
+
+    // The owner can use another key without a check, but that key cannot register names.
+    server
+        .publish(RECORD, &sign(&record("my-synth", 2, Some(owner)), &[1, 2]))
+        .await;
+    let other = sign(&record("other", 2, None), &[2]);
+    assert_eq!(
+        server.refuse(RECORD, &other).await,
+        refusal(403, "key_not_confirmed")
+    );
+    server
+        .registry
+        .confirm_key(&PublicKey::from(&self::key(2)))
+        .await
+        .unwrap();
+    server.publish(RECORD, &other).await;
+    handle.stop(false).await;
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn number_of_new_names_is_limited() {
+    let server = TestRegistry::new("many_names").await;
+    let claim = |i: usize, seed| sign(&record(&format!("synth-{i}"), seed, None), &[seed]);
+    for i in 0..5 {
+        server.publish(RECORD, &claim(i, 1)).await;
+    }
+    let limited = refusal(429, "rate_limited");
+    assert_eq!(server.refuse(RECORD, &claim(5, 1)).await, limited);
+    // Repeating a request is not a new name.
+    assert_eq!(server.post(RECORD, &claim(0, 1)).await.0, StatusCode::OK);
+    server.publish(RECORD, &claim(5, 2)).await;
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn requests_are_counted_for_each_address() {
+    let server = TestRegistry::new("addresses").await;
+    let invalid = sign(&record("filter", 1, None), &[1]);
+    let send = |server: &TestRegistry, forwarded: String| {
+        let request = test::TestRequest::post()
+            .uri(RECORD)
+            .peer_addr("192.0.2.1:1234".parse().unwrap())
+            .insert_header(("x-forwarded-for", forwarded))
+            .set_json(&invalid);
+        let registry = server.registry.clone();
+        async move {
+            let app = App::new().app_data(registry).configure(configure);
+            let response =
+                test::call_service(&test::init_service(app).await, request.to_request()).await;
+            response.status().as_u16()
+        }
+    };
+    // Requests recover with time, so a slow computer needs some more until the first refusal.
+    let refused_after = async |server: &TestRegistry, forwarded: fn(usize) -> String| {
+        for i in 0..200 {
+            match send(server, forwarded(i)).await {
+                422 => continue,
+                429 => return Some(i),
+                status => panic!("{status}"),
+            }
+        }
+        None
+    };
+    // Without a proxy, nobody can pretend to have another address.
+    let first = refused_after(&server, |i| format!("198.51.100.{i}")).await;
+    assert!(first.is_some_and(|count| count >= 100), "{first:?}");
+    // Requests that cannot be read count too.
+    let unreadable = test::TestRequest::post()
+        .uri(YANK)
+        .peer_addr("192.0.2.1:1234".parse().unwrap())
+        .set_payload("{");
+    assert_eq!(
+        server.request(unreadable).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    let server = server.protected(Protection {
+        trust_proxy: true,
+        ..Protection::default()
+    });
+    // The last address is the one that the proxy saw.
+    let first = refused_after(&server, |i| format!("198.51.100.{i}, 203.0.113.1:{i}")).await;
+    assert!(first.is_some_and(|count| count >= 100), "{first:?}");
+    assert_eq!(send(&server, "203.0.113.2".to_string()).await, 422);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn total_size_is_limited() {
+    let size = ARCHIVE.len() as u64;
+    let server = TestRegistry::new("total").await.protected(Protection {
+        package_total: size,
+        ..Protection::default()
+    });
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let with_asset = |version| {
+        let mut release = release("my-synth", owner, version);
+        release.artifacts.push(Artifact {
+            kind: ArtifactKind::Asset,
+            digest: Digest::of(b"rain"),
+            size: 4,
+            media_type: "audio/wav".to_string(),
+            path: Some("rain.wav".to_string()),
+            target: None,
+            abi: None,
+        });
+        sign(&release, &[1])
+    };
+    // The same file counts once.
+    for version in ["1.0.0", "1.0.1"] {
+        server
+            .publish(RELEASE, &sign(&release("my-synth", owner, version), &[1]))
+            .await;
+    }
+    assert_eq!(
+        server.refuse(RELEASE, &with_asset("1.1.0")).await,
+        refusal(413, "package_full")
+    );
+    let server = server.protected(Protection {
+        registry_total: size,
+        ..Protection::default()
+    });
+    assert_eq!(
+        server.refuse(RELEASE, &with_asset("1.1.0")).await,
+        refusal(507, "registry_full")
+    );
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn pause_stops_only_new_data() {
+    let server = TestRegistry::new("pause").await;
+    let first = sign(&record("my-synth", 1, None), &[1]);
+    let owner = server.publish(RECORD, &first).await;
+    let old = sign(&release("my-synth", owner, "1.0.0"), &[1]);
+    let digest = server.publish(RELEASE, &old).await;
+    server.registry.pause("Spam").await.unwrap();
+    server.registry.pause("Attack").await.unwrap();
+
+    let paused = refusal(503, "paused");
+    let claim = sign(&record("other", 1, None), &[1]);
+    assert_eq!(server.refuse(RECORD, &claim).await, paused);
+    let new = sign(&release("my-synth", owner, "1.1.0"), &[1]);
+    let (status, body) = server.post(RELEASE, &new).await;
+    assert!(String::from_utf8_lossy(&body).contains("Attack"));
+    assert_eq!(error((status, body)), paused);
+    // Installing, yanking, and replacing a stolen key are still possible.
+    let _: Envelope = server.get(&format!("/v1/releases/{digest}")).await;
+    server
+        .publish(YANK, &sign(&yank(owner, digest, true, None), &[1]))
+        .await;
+    server
+        .publish(RECORD, &sign(&record("my-synth", 2, Some(owner)), &[1, 2]))
+        .await;
+
+    server.registry.resume().await.unwrap();
+    server.publish(RECORD, &claim).await;
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn changes_of_keys_are_limited() {
+    let server = TestRegistry::new("many_keys").await;
+    let mut owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    for i in 0..10 {
+        let (old, new) = (1 + i % 2, 2 - i % 2);
+        let next = sign(&record("my-synth", new, Some(owner)), &[old, new]);
+        owner = server.publish(RECORD, &next).await;
+    }
+    let next = sign(&record("my-synth", 2, Some(owner)), &[1, 2]);
+    assert_eq!(
+        server.refuse(RECORD, &next).await,
+        refusal(429, "rate_limited")
+    );
+    let mut large = sign(&record("other", 1, None), &[1]);
+    let signature = large.signatures[0].clone();
+    large.signatures.resize(200, signature);
+    assert_eq!(
+        server.refuse(RECORD, &large).await,
+        refusal(400, "invalid_request")
+    );
+    server.remove().await;
+}
+
+/// A request without a valid signature is refused at once, also while a release is being stored.
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn strangers_do_not_wait_for_the_lock() {
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+    let server = TestRegistry::new("strangers").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let release = sign(&release("my-synth", owner, "1.0.0"), &[1]);
+    let digest = server.publish(RELEASE, &release).await;
+    let lock = server.db.begin().await.unwrap();
+    lock.execute_unprepared("SELECT * FROM works FOR UPDATE")
+        .await
+        .unwrap();
+    let limit = std::time::Duration::from_secs(5);
+    let yank = sign(&yank(owner, digest, true, None), &[2]);
+    let answer = actix_web::rt::time::timeout(limit, server.refuse(YANK, &yank)).await;
+    assert_eq!(answer.unwrap(), refusal(422, "invalid_yank"));
+    let next = sign(&record("my-synth", 2, Some(owner)), &[2]);
+    let answer = actix_web::rt::time::timeout(limit, server.refuse(RECORD, &next)).await;
+    assert_eq!(answer.unwrap(), refusal(422, "invalid_name_record"));
+    lock.rollback().await.unwrap();
     server.remove().await;
 }

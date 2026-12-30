@@ -182,4 +182,27 @@ mod with_registry {
         assert!(error.contains("signed list of files"), "{error}");
         assert_eq!(registry.status("works/my-synth"), 404);
     }
+
+    #[test]
+    #[ignore = "needs PostgreSQL"]
+    fn new_key_is_confirmed_in_the_browser() {
+        let registry = TestRegistry::start_with_confirmation("confirm");
+        package(registry.root(), "synth", "synth", "");
+        registry.succeed("alice", "synth", &["key", "new"]);
+        // Without a terminal, mmmpm does not wait.
+        let error = stderr_of_failure(registry.mmmpm("alice", "synth", &["publish"]));
+        let page = format!("{}/confirm", registry.url);
+        let start = error.find(&page).expect(&error);
+        let url = error[start..].split([',', ' ']).next().unwrap();
+        let key = url.split_once("?key=").unwrap().1;
+        assert_eq!(registry.status("works/synth"), 404);
+
+        let form = [("key", key), ("cf-turnstile-response", "token")];
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = reqwest::Client::new();
+            let answer = client.post(&page).form(&form).send().await.unwrap();
+            assert!(answer.status().is_success(), "{answer:?}");
+        });
+        registry.succeed("alice", "synth", &["publish"]);
+    }
 }

@@ -3,11 +3,13 @@
 use actix_web::{web, App, HttpServer};
 use clap::{Parser, Subcommand};
 use migration::{Migrator, MigratorTrait};
+use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::dsse::Envelope;
 use mmmpm_server::{
-    configure, with_sources, Limits, Registry, RegistryError, Storage, StorageError,
+    configure, with_sources, Limits, Protection, Registry, RegistryError, Storage, StorageError,
+    Turnstile,
 };
-use sea_orm::{Database, DbConn, DbErr};
+use sea_orm::{ConnectOptions, Database, DbConn, DbErr};
 use semver::Version;
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -20,6 +22,10 @@ const DEFAULT_REGISTRY_URL: &str = "http://127.0.0.1:8080";
 const DEFAULT_STORAGE: &str = "mmmpm-files";
 const DEFAULT_DATABASE_URL: &str =
     "postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_registry";
+
+/// Connections to the database. Receiving a release needs one while its files are stored, so there
+/// have to be more than releases that are received at the same time.
+const MAX_CONNECTIONS: u32 = 20;
 
 /// Registry server of mmmpm
 ///
@@ -63,6 +69,19 @@ enum Command {
         /// Package name
         name: String,
     },
+    /// Accept no new names, releases and keys in the whole registry
+    Pause {
+        /// Explanation, which authors can read
+        #[arg(long)]
+        reason: String,
+    },
+    /// End a pause
+    Resume,
+    /// Let a key register names without the check in the browser
+    ConfirmKey {
+        /// Output of `mmmpm key show`
+        key: PublicKey,
+    },
     /// Give a name to a new owner, for example after all keys were lost
     ResetOwner {
         /// Output of `mmmpm key request-reset`, or `-` for the standard input
@@ -100,6 +119,12 @@ enum ServerError {
     Ask(#[source] io::Error),
     #[error("Nothing was changed")]
     Declined,
+    #[error("Failed to prepare the check for new keys")]
+    Turnstile(#[source] reqwest::Error),
+    #[error("Set both MMMPM_TURNSTILE_SITE_KEY and MMMPM_TURNSTILE_SECRET_KEY, or none of them")]
+    IncompleteTurnstile,
+    #[error("MMMPM_TRUST_PROXY has to be 'true' or 'false', not '{0}'")]
+    TrustProxy(String),
     #[error("Failed to listen on {address}")]
     Listen {
         address: String,
@@ -166,6 +191,21 @@ async fn run() -> Result<(), ServerError> {
             println!("The owner of '{name}' can publish again");
             Ok(())
         }
+        Some(Command::Pause { reason }) => {
+            open_registry(connect().await?)?.pause(&reason).await?;
+            println!("The registry accepts nothing new until 'mmmpm-server resume'");
+            Ok(())
+        }
+        Some(Command::Resume) => {
+            open_registry(connect().await?)?.resume().await?;
+            println!("The registry accepts new releases again");
+            Ok(())
+        }
+        Some(Command::ConfirmKey { key }) => {
+            open_registry(connect().await?)?.confirm_key(&key).await?;
+            println!("{key} can register names");
+            Ok(())
+        }
         Some(Command::ResetOwner { request, yes }) => {
             let envelope = read_request(&request)?;
             let registry = open_registry(connect().await?)?;
@@ -201,6 +241,9 @@ async fn serve() -> Result<(), ServerError> {
         .map_err(ServerError::Migrate)?;
     let registry = open_registry(db)?;
 
+    if protection()?.turnstile.is_none() {
+        eprintln!("Every key can register names, because MMMPM_TURNSTILE_SITE_KEY and MMMPM_TURNSTILE_SECRET_KEY are not set");
+    }
     println!("Serving the registry {} on {address}", registry.url());
     let registry = web::Data::new(registry);
     HttpServer::new(move || App::new().app_data(registry.clone()).configure(configure))
@@ -212,7 +255,9 @@ async fn serve() -> Result<(), ServerError> {
 }
 
 async fn connect() -> Result<DbConn, ServerError> {
-    Database::connect(setting("DATABASE_URL", DEFAULT_DATABASE_URL))
+    let mut options = ConnectOptions::new(setting("DATABASE_URL", DEFAULT_DATABASE_URL));
+    options.max_connections(MAX_CONNECTIONS);
+    Database::connect(options)
         .await
         .map_err(ServerError::Connect)
 }
@@ -226,10 +271,42 @@ fn open_registry(db: DbConn) -> Result<Registry, ServerError> {
         package: size("MMMPM_MAX_PACKAGE_SIZE", defaults.package)?,
         release: size("MMMPM_MAX_RELEASE_SIZE", defaults.release)?,
     };
-    let registry = Registry::new(db, url, storage).with_limits(limits);
-    Ok(match env::var("MMMPM_DOWNLOAD_URL") {
-        Ok(url) => registry.with_download_url(url),
-        Err(_) => registry,
+    let registry = Registry::new(db, url, storage)
+        .with_limits(limits)
+        .with_protection(protection()?);
+    Ok(match optional("MMMPM_DOWNLOAD_URL") {
+        Some(url) => registry.with_download_url(url),
+        None => registry,
+    })
+}
+
+/// Settings against misuse from the environment
+fn protection() -> Result<Protection, ServerError> {
+    let turnstile = match (
+        optional("MMMPM_TURNSTILE_SITE_KEY"),
+        optional("MMMPM_TURNSTILE_SECRET_KEY"),
+    ) {
+        (Some(site_key), Some(secret_key)) => {
+            let turnstile = Turnstile::new(site_key, secret_key).map_err(ServerError::Turnstile)?;
+            Some(match optional("MMMPM_TURNSTILE_VERIFY_URL") {
+                Some(url) => turnstile.with_verify_url(url),
+                None => turnstile,
+            })
+        }
+        (None, None) => None,
+        _ => return Err(ServerError::IncompleteTurnstile),
+    };
+    let trust_proxy = match optional("MMMPM_TRUST_PROXY").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => return Err(ServerError::TrustProxy(other.to_string())),
+    };
+    let defaults = Protection::default();
+    Ok(Protection {
+        turnstile,
+        trust_proxy,
+        package_total: size("MMMPM_MAX_PACKAGE_TOTAL", defaults.package_total)?,
+        registry_total: size("MMMPM_MAX_REGISTRY_TOTAL", defaults.registry_total)?,
     })
 }
 
@@ -272,10 +349,11 @@ fn aws_options() -> impl Iterator<Item = (String, String)> {
     env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| name.starts_with("AWS_"))
+        .filter(|(_, value)| !value.is_empty())
 }
 
 fn size(variable: &'static str, default: u64) -> Result<u64, ServerError> {
-    env::var(variable).map_or(Ok(default), |value| {
+    optional(variable).map_or(Ok(default), |value| {
         value.parse().map_err(|source| ServerError::Size {
             variable,
             value,
@@ -285,5 +363,10 @@ fn size(variable: &'static str, default: u64) -> Result<u64, ServerError> {
 }
 
 fn setting(variable: &str, default: &str) -> String {
-    env::var(variable).unwrap_or_else(|_| default.to_string())
+    optional(variable).unwrap_or_else(|| default.to_string())
+}
+
+/// Value of an environment variable. An empty one counts as not set.
+fn optional(variable: &str) -> Option<String> {
+    env::var(variable).ok().filter(|value| !value.is_empty())
 }
