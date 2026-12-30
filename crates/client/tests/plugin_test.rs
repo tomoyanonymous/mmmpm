@@ -119,7 +119,7 @@ fn unusable_plugins_are_explained() {
         "#!/bin/sh\necho unknown option >&2\nexit 2\n",
     );
     let message = error();
-    assert!(message.contains("newer than 4.1.5"), "{message}");
+    assert!(message.contains("4.2.0 or newer"), "{message}");
     assert!(message.contains("unknown option"), "{message}");
 }
 

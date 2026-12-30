@@ -35,8 +35,8 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      MIMIUM_PACKAGE: mimium-v4.1.5-x86_64-unknown-linux-gnu
-      MIMIUM_SHA256: 9027ab2564623764d57cd7f2967ab8387e3dea58c2d8caeba9c0e637cf699466
+      MIMIUM_PACKAGE: mimium-v4.2.0-x86_64-unknown-linux-gnu
+      MIMIUM_SHA256: b2d89e062988e561815d6c7ce72e96d11fd3c15cb4a2bb81daec3cf1330af194
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
           cd "$RUNNER_TEMP"
-          curl -fsSLO --retry 3 "https://github.com/mimium-org/mimium-rs/releases/download/v4.1.5/$MIMIUM_PACKAGE.zip"
+          curl -fsSLO --retry 3 "https://github.com/mimium-org/mimium-rs/releases/download/v4.2.0/$MIMIUM_PACKAGE.zip"
           echo "$MIMIUM_SHA256  $MIMIUM_PACKAGE.zip" | sha256sum --check
           unzip -q "$MIMIUM_PACKAGE.zip"
           echo "MMMPM_MIMIUM_CLI=$RUNNER_TEMP/$MIMIUM_PACKAGE/mimium-cli" >> "$GITHUB_ENV"

@@ -881,8 +881,9 @@ dependencies = [
 
 [[package]]
 name = "mimium-lang"
-version = "4.1.5"
-source = "git+https://github.com/mimium-org/mimium-rs?rev=1908127cb5691ef443e6efd535939a6dfa00ce00#1908127cb5691ef443e6efd535939a6dfa00ce00"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a98bb44634be84e117c86d8b04e50869060ae47f4198b7a17b39d2ee3f7d65dd"
 dependencies = [
  "ariadne",
  "bincode",
@@ -907,8 +908,9 @@ dependencies = [
 
 [[package]]
 name = "mimium-plugin-macros"
-version = "4.1.5"
-source = "git+https://github.com/mimium-org/mimium-rs?rev=1908127cb5691ef443e6efd535939a6dfa00ce00#1908127cb5691ef443e6efd535939a6dfa00ce00"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27fa05655483c44978c3b2d4327efe536439d697ed2b6568d86a501d5e06cdf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1289,8 +1291,9 @@ dependencies = [
 
 [[package]]
 name = "state-tree"
-version = "4.1.5"
-source = "git+https://github.com/mimium-org/mimium-rs?rev=1908127cb5691ef443e6efd535939a6dfa00ce00#1908127cb5691ef443e6efd535939a6dfa00ce00"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35d8e5590babd69bcef9f2b847584f4e971cd6f6b62e5d6bd98583dc2ec00b95"
 dependencies = [
  "itertools 0.13.0",
  "log",

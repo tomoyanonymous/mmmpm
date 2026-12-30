@@ -19,7 +19,7 @@ pub enum MimiumError {
     NotFound { program: String },
     #[error("Failed to run {program}")]
     Run { program: String, source: io::Error },
-    #[error("'{program} --print-plugin-abi' did not print one identifier ({status}). Packages with native plugins need a version of mimium that is newer than 4.1.5. {stderr}")]
+    #[error("'{program} --print-plugin-abi' did not print one identifier ({status}). Packages with native plugins need mimium 4.2.0 or newer. {stderr}")]
     NoPluginAbi {
         program: String,
         status: ExitStatus,
