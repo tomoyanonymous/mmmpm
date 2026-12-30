@@ -1,0 +1,102 @@
+# Tests the setup in deploy/, and publishes its images from main.
+name: Server image
+
+on:
+  push:
+    paths:
+      - .dockerignore
+      - .github/workflows/server-image.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/common/**
+      - crates/server/**
+      - deploy/**
+      - migration/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The disk of a runner is small.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  SERVER: ghcr.io/tomoyanonymous/mmmpm-server
+  BACKUP: ghcr.io/tomoyanonymous/mmmpm-backup
+
+jobs:
+  test:
+    name: Deploy, back up and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the client
+        run: cargo build -p mmmpm --locked
+      - name: Build the images
+        run: |
+          docker build -f deploy/Dockerfile -t "$SERVER:latest" .
+          docker build -f deploy/backup/Dockerfile -t "$BACKUP:latest" .
+      - name: Test with files in a volume
+        run: deploy/test/run.sh local target/debug/mmmpm
+      - name: Test with files in S3
+        run: deploy/test/run.sh s3 target/debug/mmmpm
+
+  # Each architecture is built on its own machine, because emulation takes very long.
+  build:
+    name: Publish (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: sha-${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Sign in to the registry of images
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and publish
+        run: |
+          source="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          docker build -f deploy/Dockerfile --label "$source" -t "$SERVER:$TAG" .
+          docker build -f deploy/backup/Dockerfile --label "$source" -t "$BACKUP:$TAG" .
+          docker push "$SERVER:$TAG"
+          docker push "$BACKUP:$TAG"
+
+  publish:
+    name: Publish for all architectures
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Sign in to the registry of images
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Combine the architectures
+        run: |
+          tag="sha-$GITHUB_SHA"
+          for image in "$SERVER" "$BACKUP"; do
+            docker buildx imagetools create -t "$image:$tag" -t "$image:latest" "$image:$tag-amd64" "$image:$tag-arm64"
+          done

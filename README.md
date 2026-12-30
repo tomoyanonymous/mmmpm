@@ -213,7 +213,7 @@ mmmpm publish              # sign and publish
 ```
 
 - The first version registers the name of the package for your key. This and every published version are permanent, but you can [withdraw a version](#withdraw-a-version).
-- A registry can ask you to confirm a new key once in your browser, to keep out automatic registrations. `mmmpm publish` shows the address and waits. Without a terminal, it stops: open the address, and publish again.
+- A registry can ask you to confirm your key in the browser. This keeps out automatic registrations, and you agree to the policy of the registry there. If the policy changes, it asks again. `mmmpm publish` shows the address and waits. Without a terminal, it stops: open the address, and publish again.
 - Hidden files and files that git ignores are not published.
 - A published package can only depend on packages in the same registry.
 
@@ -289,7 +289,7 @@ We welcome contributions! See [Development Guide](./Development.md) for environm
 
 The client comes first: local dependencies, `mmmpm play` and git dependencies (done), then the registry milestones below.
 
-- M0 (scaffolding): workspace compiles; docker-compose for postgres + minio; basic server health endpoint
+- M0 (scaffolding): workspace compiles; docker-compose for postgres + S3-compatible storage; basic server health endpoint
 - M1 (read-only registry): read endpoints for works/releases/labels/label-states/label-releases; store & query in postgres
 - M2 (publish with signature verification): POST publish endpoints; signature verification in `crates/common`; label state policy (threshold=1)
 - M3 (client install & verify): client fetch/verify/download/sha verify; local cache

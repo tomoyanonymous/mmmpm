@@ -110,7 +110,10 @@ fn installed_mimium_plays_with_its_library() {
     let proxy = home.join("mimium-cli");
     symlink(MMMPM, &proxy).unwrap();
 
-    let missing = run(&proxy, &home, &home, &["a.mmm"]).output().unwrap();
+    let missing = run(&proxy, &home, &home, &["a.mmm"])
+        .env("PATH", &home)
+        .output()
+        .unwrap();
     assert_eq!(missing.status.code(), Some(127));
     assert!(text(&missing.stderr).contains("mmmpm mimium install"));
 

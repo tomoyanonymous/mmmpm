@@ -28,3 +28,7 @@ mmmpm_packages
 
 # License notices generated for the releases
 /third-party-licenses
+
+# Settings and passwords of a deployment
+/deploy/.env
+/deploy/backup.env

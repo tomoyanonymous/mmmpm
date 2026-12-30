@@ -41,10 +41,16 @@ pub struct ReleaseSummary {
     pub last_yank: Option<Digest>,
 }
 
-/// Whether a key can register names
+/// What is missing before a key can publish
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyStatus {
+    /// Whether the key can register names
     pub confirmed: bool,
+    /// Whether its owner agreed to the policy of the registry
+    pub agreed: bool,
+    /// Digest of the current text of the policy, if there is one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Digest>,
 }
 
 /// Size limits of the files of a release in bytes, which the operator of a registry chooses
