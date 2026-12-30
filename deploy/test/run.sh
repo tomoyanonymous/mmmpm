@@ -120,8 +120,8 @@ cmp "$work/kick/kick.wav" "$(dirname "$(realpath "$work/song/mmmpm_packages/kick
 
 step "Notice files that are missing or damaged in the backup"
 rclone() { compose exec -T backup rclone "$@"; }
-# "head" would close the pipe early, and make rclone fail.
-file=$(rclone lsf -R --files-only backup:backup/registry/files | sed -n 1p)
+# The file of the removed package is also in the backup, but nothing needs it.
+file=sha256/$(sha256sum "$work/kick/kick.wav" | cut -d ' ' -f 1)
 compose exec -T backup sh -c "echo damaged | rclone rcat 'backup:backup/registry/files/$file'"
 expect_failure "are damaged" compose exec -T backup mmmpm-backup verify --content
 rclone deletefile "backup:backup/registry/files/$file"
