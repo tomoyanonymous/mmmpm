@@ -123,9 +123,12 @@ Fields (draft):
 - `name_record: digest` (record whose key signs the release)
 - `version: "1.2.3"`
 - `created_at: RFC3339`
+- `mimium_req?: ">=4.1"` (versions of mimium with which the package works)
 - `dependencies: [ { name, version_req } ]` (in the same registry)
-- `artifacts: [ { kind, digest, size, media_type } ]`, where `kind` is `"package"` for the archive of the package (exactly one) or `"asset"`. The registry tells where to download a digest, so the location can change without a new signature.
+- `artifacts: [ { kind, digest, size, media_type, path?, target?, abi? } ]`, where `kind` is `"package"` for the archive of the package (exactly one), `"asset"` for a file beside it, or `"plugin"` for a native plugin ([ADR-0007](../adr/0007-native-plugins.md)). An asset has a `path` in the package, and a plugin has a `target` and an `abi`. The registry tells where to download a digest, so the location can change without a new signature.
 - `metadata: { title?, author, license, url? }`. Unknown fields are allowed here only, so more can follow, such as `bpm`.
+
+The archive is a tar file compressed with gzip. Its paths are relative to the root of the package, which contains `mmmpm.toml`. Paths in the archive and of assets use `/`, stay inside of the package, contain only characters that every system allows, and differ by more than case.
 
 A release has only dependencies from the same registry. Packages with `path` or `git` dependencies cannot be published.
 
@@ -199,6 +202,8 @@ Commands:
 - `mmmpm add <package-name> --git <url> (--tag <tag> | --rev <commit>)`
 - `mmmpm install` (dependencies of the current project)
 - `mmmpm play [file] [-- <mimium-cli options>]`
+- `mmmpm publish [--registry <url>] [--dry-run]`
+- `mmmpm key new | show | remember | forget`
 - `mmmpm install <work-ref> [--version <req>] [--registry <url>]`
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)

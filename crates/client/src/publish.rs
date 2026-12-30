@@ -1,0 +1,324 @@
+//! Publishing a package in a registry
+
+use crate::archive::{ArchiveError, PackageFile, PackageFiles};
+use crate::error::{FileError, FileOperation};
+use crate::key::{author_public_key, author_signing_key, KeyError};
+use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FILE};
+use crate::registry::{Registry, RegistryError, Upload};
+use chrono::{SecondsFormat, Utc};
+use ed25519_dalek::SigningKey;
+use mmmpm_common::crypto::{Digest, DigestBuilder, PublicKey};
+use mmmpm_common::dsse::{Envelope, EnvelopeError};
+use mmmpm_common::name_record::{NameRecord, NameRecordVersion};
+use mmmpm_common::release::{
+    Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseMetadata, ReleaseVersion,
+};
+use mmmpm_common::{validate_package_name, Dependency, PackageManifest, PackageNameError};
+use semver::Version;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use thiserror::Error;
+
+/// Failure to publish a package
+#[derive(Debug, Error)]
+pub enum PublishError {
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    #[error(transparent)]
+    Name(#[from] PackageNameError),
+    #[error("The dependency '{0}' is a local directory or a git repository. A published package can only depend on packages in the same registry")]
+    LocalDependency(String),
+    #[error("The dependency '{name}' is not registered in {registry}. Publish it first")]
+    UnregisteredDependency { name: String, registry: String },
+    #[error("The entry file '{0}' is not among the published files. It has to exist, and must not be hidden, ignored by git, or an asset")]
+    EntryMissing(String),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+    #[error("The name '{name}' in {registry} belongs to someone else. Your key is {key}")]
+    NotOwner {
+        name: String,
+        registry: String,
+        key: String,
+    },
+    #[error(
+        "Version {version} of '{name}' was already published. Raise the version in {MANIFEST_FILE}"
+    )]
+    VersionExists { name: String, version: Version },
+    #[error("Failed to sign the package")]
+    Sign(#[from] EnvelopeError),
+}
+
+/// Sign the current package and publish it.
+pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(), PublishError> {
+    let root = find_project_root()?;
+    let manifest = read_manifest(&root)?;
+    validate_package_name(&manifest.name)?;
+    let dependencies = registry_dependencies(&manifest)?;
+    let registry = Registry::select(registry)?;
+
+    let files = PackageFiles::collect(&root, &manifest.assets)?;
+    check_entry(&manifest, &files)?;
+    let archive = files.pack()?;
+    let package = artifact(ArtifactKind::Package, archive.path(), None)?;
+    let assets = files
+        .assets
+        .iter()
+        .map(|file| artifact(ArtifactKind::Asset, &file.source, Some(file)))
+        .collect::<Result<Vec<_>, _>>()?;
+    print_summary(&manifest, &files, &package, &assets);
+    if dry_run {
+        println!("Nothing was published, because of --dry-run");
+        return Ok(());
+    }
+
+    let name = manifest.name.clone();
+    let owner = check_ownership(&registry, &manifest).await?;
+    // Registering a name is permanent, so everything else is checked before.
+    check_dependencies(&registry, &dependencies).await?;
+    let key = author_signing_key()?;
+    let name_record = match owner {
+        Some(record) => record,
+        None => {
+            let record = register_name(&registry, &name, &key).await?;
+            println!("Registered the name '{name}' for your key");
+            record
+        }
+    };
+
+    let sources = std::iter::once(archive.path())
+        .chain(files.assets.iter().map(|file| file.source.as_path()));
+    let artifacts: Vec<Artifact> = std::iter::once(package).chain(assets).collect();
+    let uploads = uploads(&artifacts, sources);
+    let release = Release {
+        schema_version: ReleaseVersion::V1,
+        name: name.clone(),
+        name_record,
+        version: manifest.version.clone(),
+        created_at: now(),
+        mimium_req: manifest.mimium_req,
+        dependencies,
+        artifacts,
+        metadata: ReleaseMetadata {
+            title: manifest.title,
+            author: manifest.author,
+            license: manifest.license,
+            url: manifest.url,
+        },
+    };
+    let envelope = Envelope::sign(&release, &[&key])?;
+    let published = registry.publish_release(&envelope, &uploads).await?;
+    println!(
+        "Published {name} {} in {} ({})",
+        manifest.version,
+        registry.url(),
+        published.digest
+    );
+    Ok(())
+}
+
+fn registry_dependencies(
+    manifest: &PackageManifest,
+) -> Result<Vec<ReleaseDependency>, PublishError> {
+    manifest
+        .dependencies
+        .iter()
+        .map(|(name, dependency)| match dependency {
+            Dependency::Registry(version_req) => Ok(ReleaseDependency {
+                name: name.clone(),
+                version_req: version_req.clone(),
+            }),
+            Dependency::Path(_) | Dependency::Git(_) => {
+                Err(PublishError::LocalDependency(name.clone()))
+            }
+        })
+        .collect()
+}
+
+fn check_entry(manifest: &PackageManifest, files: &PackageFiles) -> Result<(), PublishError> {
+    let entry = manifest.entry_path();
+    // Compared as paths, so that `./main.mmm` is the same file as `main.mmm`.
+    let is_entry = |file: &PackageFile| {
+        let normal = |path: &Path| {
+            path.components()
+                .filter(|part| *part != std::path::Component::CurDir)
+                .collect::<std::path::PathBuf>()
+        };
+        normal(Path::new(&file.path)) == normal(&entry)
+    };
+    if files.archive.iter().any(is_entry) {
+        Ok(())
+    } else {
+        Err(PublishError::EntryMissing(entry.display().to_string()))
+    }
+}
+
+/// Name record under which the author can publish, or `None` if the name is free.
+async fn check_ownership(
+    registry: &Registry,
+    manifest: &PackageManifest,
+) -> Result<Option<Digest>, PublishError> {
+    let key = author_public_key()?;
+    let Some(history) = registry.name_history(&manifest.name).await? else {
+        return Ok(None);
+    };
+    let owner = history.owner();
+    if !history.keys(&owner).is_some_and(|keys| keys.contains(&key)) {
+        return Err(PublishError::NotOwner {
+            name: manifest.name.clone(),
+            registry: registry.url().to_string(),
+            key: key.to_string(),
+        });
+    }
+    let exists = registry.work(&manifest.name).await?.is_some_and(|work| {
+        work.releases
+            .iter()
+            .any(|release| release.version == manifest.version)
+    });
+    if exists {
+        return Err(PublishError::VersionExists {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+        });
+    }
+    Ok(Some(owner))
+}
+
+async fn check_dependencies(
+    registry: &Registry,
+    dependencies: &[ReleaseDependency],
+) -> Result<(), PublishError> {
+    for dependency in dependencies {
+        if registry.work(&dependency.name).await?.is_none() {
+            return Err(PublishError::UnregisteredDependency {
+                name: dependency.name.clone(),
+                registry: registry.url().to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn register_name(
+    registry: &Registry,
+    name: &str,
+    key: &SigningKey,
+) -> Result<Digest, PublishError> {
+    let record = NameRecord {
+        schema_version: NameRecordVersion::V1,
+        registry: registry.url().to_string(),
+        name: name.to_string(),
+        keys: vec![PublicKey::from(key)],
+        previous: None,
+        reset: false,
+        created_at: now(),
+    };
+    let envelope = Envelope::sign(&record, &[key])?;
+    registry.publish_name_record(&envelope).await?;
+    // The digest of what was signed, instead of the one that the registry reports
+    Ok(envelope.open::<NameRecord>()?.digest())
+}
+
+fn artifact(
+    kind: ArtifactKind,
+    source: &Path,
+    file: Option<&PackageFile>,
+) -> Result<Artifact, FileError> {
+    let (digest, size) = digest_of_file(source)?;
+    Ok(Artifact {
+        kind,
+        digest,
+        size,
+        media_type: file
+            .map_or("application/gzip", |file| media_type(&file.path))
+            .to_string(),
+        path: file.map(|file| file.path.clone()),
+        target: None,
+        abi: None,
+    })
+}
+
+fn digest_of_file(path: &Path) -> Result<(Digest, u64), FileError> {
+    let read = || {
+        let mut file = File::open(path)?;
+        let mut builder = DigestBuilder::default();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            match file.read(&mut buffer)? {
+                0 => return Ok((builder.finish(), size)),
+                count => {
+                    builder.update(&buffer[..count]);
+                    size += count as u64;
+                }
+            }
+        }
+    };
+    read().map_err(FileError::at(FileOperation::Read, path))
+}
+
+/// Media type for the extension of a file
+fn media_type(path: &str) -> &'static str {
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
+    match extension.unwrap_or_default().to_lowercase().as_str() {
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "aif" | "aiff" => "audio/aiff",
+        "mid" | "midi" => "audio/midi",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// One upload for each different file. `sources` has the order of `artifacts`.
+fn uploads<'a>(artifacts: &[Artifact], sources: impl Iterator<Item = &'a Path>) -> Vec<Upload> {
+    let mut seen = BTreeSet::new();
+    artifacts
+        .iter()
+        .zip(sources)
+        .filter(|(artifact, _)| seen.insert(artifact.digest))
+        .map(|(artifact, source)| Upload {
+            name: artifact.digest.to_string(),
+            path: source.to_path_buf(),
+            size: artifact.size,
+        })
+        .collect()
+}
+
+fn print_summary(
+    manifest: &PackageManifest,
+    files: &PackageFiles,
+    package: &Artifact,
+    assets: &[Artifact],
+) {
+    println!("{} {}", manifest.name, manifest.version);
+    println!("Archive ({} bytes):", package.size);
+    files
+        .archive
+        .iter()
+        .for_each(|file| println!("  {}", file.path));
+    if !assets.is_empty() {
+        println!("Assets:");
+        assets
+            .iter()
+            .zip(&files.assets)
+            .for_each(|(asset, file)| println!("  {} ({} bytes)", file.path, asset.size));
+    }
+    if manifest.author_email.is_some() {
+        println!("Note: 'author_email' in {MANIFEST_FILE} will be public");
+    }
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}

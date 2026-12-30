@@ -46,7 +46,7 @@ pub enum RegistryError {
     UnknownRelease(Digest),
     #[error("There is no file {0}")]
     UnknownFile(Digest),
-    #[error("The package archive can have at most {0} bytes")]
+    #[error("The package archive can have at most {0} bytes. Large files such as recordings have to be assets")]
     PackageTooLarge(u64),
     #[error("The files of a release can have at most {0} bytes together")]
     ReleaseTooLarge(u64),

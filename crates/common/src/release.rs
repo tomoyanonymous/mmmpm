@@ -4,6 +4,7 @@ use crate::crypto::Digest;
 use crate::dsse::{Envelope, EnvelopeError, Payload};
 use crate::name::{module_name, validate_package_name, PackageNameError};
 use crate::name_record::NameHistory;
+use crate::path::{validate_package_paths, PackagePathError};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -24,6 +25,9 @@ pub struct Release {
     pub version: Version,
     /// Time in the format of RFC 3339. Informative, because the signer can choose it freely.
     pub created_at: String,
+    /// Versions of mimium with which the package works
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimium_req: Option<VersionReq>,
     pub dependencies: Vec<ReleaseDependency>,
     pub artifacts: Vec<Artifact>,
     pub metadata: ReleaseMetadata,
@@ -57,6 +61,15 @@ pub struct Artifact {
     /// Size in bytes
     pub size: u64,
     pub media_type: String,
+    /// Place of an asset in the package, with `/` as separator. Only for assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Rust target triple of the system on which a plugin runs. Only for plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Identifier of the ABI of a plugin, as defined by mimium. Only for plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abi: Option<String>,
 }
 
 /// Purpose of an [`Artifact`]
@@ -67,6 +80,8 @@ pub enum ArtifactKind {
     Package,
     /// Additional file, such as a recording
     Asset,
+    /// Native plugin for one system. See ADR-0007.
+    Plugin,
 }
 
 /// Description for people. Unknown fields are ignored, so that later versions can add some.
@@ -99,6 +114,12 @@ pub enum ReleaseError {
         "The release depends on '{0}', which has the same mimium module as the release itself"
     )]
     OwnModule(String),
+    #[error("The fields 'path', 'target' and 'abi' of the artifact {0} do not fit its kind")]
+    ArtifactFields(Digest),
+    #[error("An asset of the release has an invalid path")]
+    AssetPath(#[from] PackagePathError),
+    #[error("The release has two plugins for {target} with the ABI '{abi}'")]
+    DuplicatePlugin { target: String, abi: String },
     #[error("The release has {0} package archives instead of one")]
     PackageArchives(usize),
 }
@@ -140,6 +161,7 @@ impl VerifiedRelease {
             return Err(ReleaseError::VersionTooLong(version_length));
         }
         check_dependencies(&release)?;
+        check_artifacts(&release.artifacts)?;
         let package = package_archive(&release.artifacts)?;
         Ok(Self {
             digest: opened.digest(),
@@ -184,6 +206,40 @@ fn check_dependencies(release: &Release) -> Result<(), ReleaseError> {
         .find(|module| !seen.insert(*module))
         .map_or(Ok(()), |module| {
             Err(ReleaseError::DuplicateDependency(module.clone()))
+        })
+}
+
+fn check_artifacts(artifacts: &[Artifact]) -> Result<(), ReleaseError> {
+    let is_text = |text: &str| !text.is_empty() && !text.contains(char::is_control);
+    let misfit = artifacts.iter().find(|artifact| {
+        let fields = (
+            artifact.path.as_deref(),
+            artifact.target.as_deref(),
+            artifact.abi.as_deref(),
+        );
+        !match (artifact.kind, fields) {
+            (ArtifactKind::Package, (None, None, None)) => true,
+            (ArtifactKind::Asset, (Some(_), None, None)) => true,
+            (ArtifactKind::Plugin, (None, Some(target), Some(abi))) => {
+                is_text(target) && is_text(abi)
+            }
+            _ => false,
+        }
+    });
+    if let Some(artifact) = misfit {
+        return Err(ReleaseError::ArtifactFields(artifact.digest));
+    }
+    validate_package_paths(artifacts.iter().filter_map(|a| a.path.as_deref()))?;
+    let mut seen = BTreeSet::new();
+    artifacts
+        .iter()
+        .filter_map(|artifact| artifact.target.as_ref().zip(artifact.abi.as_ref()))
+        .find(|plugin| !seen.insert(*plugin))
+        .map_or(Ok(()), |(target, abi)| {
+            Err(ReleaseError::DuplicatePlugin {
+                target: target.clone(),
+                abi: abi.clone(),
+            })
         })
 }
 
@@ -236,6 +292,9 @@ mod tests {
             digest: Digest::of(b"archive"),
             size: 7,
             media_type: "application/gzip".to_string(),
+            path: (kind == ArtifactKind::Asset).then(|| "samples/kick.wav".to_string()),
+            target: (kind == ArtifactKind::Plugin).then(|| "aarch64-apple-darwin".to_string()),
+            abi: (kind == ArtifactKind::Plugin).then(|| "1".to_string()),
         }
     }
 
@@ -253,6 +312,7 @@ mod tests {
             name_record,
             version: Version::new(1, 2, 3),
             created_at: "2026-12-27T00:00:00Z".to_string(),
+            mimium_req: Some(">=4.1".parse().unwrap()),
             dependencies: vec![dependency("my-reverb")],
             artifacts: vec![
                 artifact(ArtifactKind::Asset),
@@ -349,6 +409,58 @@ mod tests {
                 Err(ReleaseError::PackageArchives(found)) if found == *count
             ));
         });
+    }
+
+    #[test]
+    fn artifacts_have_the_fields_of_their_kind() {
+        let history = history(&[name_record(1, None, &[1])]);
+        let check = |others: Vec<Artifact>| {
+            let artifacts = [artifact(ArtifactKind::Package)]
+                .into_iter()
+                .chain(others)
+                .collect();
+            let release = Release {
+                artifacts,
+                ..release(history.owner())
+            };
+            verify(&release, 1, &history)
+        };
+        let asset = artifact(ArtifactKind::Asset);
+        let plugin = artifact(ArtifactKind::Plugin);
+        let newer = Artifact {
+            abi: Some("2".to_string()),
+            ..plugin.clone()
+        };
+        assert!(check(vec![asset.clone(), plugin.clone(), newer]).is_ok());
+
+        assert!(matches!(
+            check(vec![plugin.clone(), plugin.clone()]),
+            Err(ReleaseError::DuplicatePlugin { .. })
+        ));
+        assert!(matches!(
+            check(vec![asset.clone(), asset.clone()]),
+            Err(ReleaseError::AssetPath(PackagePathError::Duplicate(_)))
+        ));
+        let with_path = |path: Option<&str>| Artifact {
+            path: path.map(str::to_string),
+            ..asset.clone()
+        };
+        assert!(matches!(
+            check(vec![with_path(Some("../../.ssh/config"))]),
+            Err(ReleaseError::AssetPath(PackagePathError::NotInside(_)))
+        ));
+        let without_abi = Artifact {
+            abi: None,
+            ..plugin
+        };
+        [with_path(None), without_abi]
+            .into_iter()
+            .for_each(|artifact| {
+                assert!(matches!(
+                    check(vec![artifact]),
+                    Err(ReleaseError::ArtifactFields(_))
+                ));
+            });
     }
 
     #[test]

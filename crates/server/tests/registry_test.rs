@@ -180,12 +180,16 @@ fn release(name: &str, name_record: Digest, version: &str) -> Release {
         name_record,
         version: version.parse().unwrap(),
         created_at: TIME.to_string(),
+        mimium_req: None,
         dependencies: vec![],
         artifacts: vec![Artifact {
             kind: ArtifactKind::Package,
             digest: Digest::of(ARCHIVE),
             size: ARCHIVE.len() as u64,
             media_type: "application/gzip".to_string(),
+            path: None,
+            target: None,
+            abi: None,
         }],
         metadata: ReleaseMetadata {
             title: None,
@@ -480,6 +484,9 @@ async fn files_can_be_downloaded() {
                 digest: asset,
                 size: recording.len() as u64,
                 media_type: "audio/wav".to_string(),
+                path: Some("rain.wav".to_string()),
+                target: None,
+                abi: None,
             }])
             .collect(),
         ..release("my-synth", owner, "1.0.0")
@@ -561,6 +568,7 @@ async fn signed_sizes_are_limited() {
     let large_asset = Artifact {
         kind: ArtifactKind::Asset,
         digest: Digest::of(b"asset"),
+        path: Some("asset".to_string()),
         size: u64::MAX,
         ..archive.clone()
     };
