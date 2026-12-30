@@ -2,7 +2,9 @@
 
 pub mod name_record;
 pub mod release;
+pub mod release_file;
 pub mod work;
+pub mod yank;
 
 use mmmpm_common::dsse::{Envelope, EnvelopeSignature, Payload};
 use sea_orm::FromJsonQueryResult;

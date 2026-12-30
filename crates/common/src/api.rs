@@ -36,6 +36,9 @@ pub struct ReleaseSummary {
     /// Time when the registry received the release, in the format of RFC 3339
     pub created_at: String,
     pub yanked: bool,
+    /// Digest of the latest yank statement, to which the next one has to refer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_yank: Option<Digest>,
 }
 
 /// Size limits of the files of a release in bytes, which the operator of a registry chooses

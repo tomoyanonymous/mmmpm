@@ -29,6 +29,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
                 .service(limits)
                 .service(publish_name_record)
                 .service(publish_release)
+                .service(publish_yank)
                 .service(name_records)
                 .service(work)
                 .service(release)
@@ -53,6 +54,14 @@ async fn publish_name_record(
     envelope: web::Json<Envelope>,
 ) -> Result<HttpResponse, RegistryError> {
     registry.publish_name_record(&envelope).await.map(published)
+}
+
+#[post("/publish/yank")]
+async fn publish_yank(
+    registry: web::Data<Registry>,
+    envelope: web::Json<Envelope>,
+) -> Result<HttpResponse, RegistryError> {
+    registry.publish_yank(&envelope).await.map(published)
 }
 
 #[post("/publish/release")]
@@ -165,6 +174,13 @@ fn classify(error: &RegistryError) -> (StatusCode, &'static str) {
             (StatusCode::CONFLICT, "name_record_not_latest")
         }
         VersionExists { .. } => (StatusCode::CONFLICT, "version_exists"),
+        YankNotLatest => (StatusCode::CONFLICT, "yank_not_latest"),
+        Yank(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_yank"),
+        Blocked { .. } => (StatusCode::FORBIDDEN, "name_blocked"),
+        Removed { .. } => (StatusCode::GONE, "release_removed"),
+        // Only the commands of the operator have these errors.
+        NoReset => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_name_record"),
+        UnknownVersion { .. } => (StatusCode::NOT_FOUND, "unknown_version"),
         UnknownName(_) => (StatusCode::NOT_FOUND, "unknown_name"),
         UnknownFile(_) => (StatusCode::NOT_FOUND, "unknown_file"),
         TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),

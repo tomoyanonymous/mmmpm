@@ -7,6 +7,9 @@ mod common;
 
 use common::registry::TestRegistry;
 use common::{package, set_version, stderr_of_failure, write};
+use mmmpm_common::api::Work;
+use mmmpm_common::dsse::Envelope;
+use mmmpm_common::name_record::NameRecord;
 use mmmpm_common::PackageLock;
 use std::fs;
 use std::path::PathBuf;
@@ -119,6 +122,51 @@ fn versions_follow_the_requirements() {
         error.contains("'unknown-name' is not registered"),
         "{error}"
     );
+}
+
+#[test]
+#[ignore = "needs PostgreSQL"]
+fn yanked_version_is_only_used_if_it_is_locked() {
+    let registry = registry_with_synth("yank");
+    publish_reverb(&registry, "0.1.1");
+    registry.succeed("bob", "app", &["add", "my-reverb"]);
+    let foreign = registry.mmmpm("bob", "app", &["yank", "my-reverb", "0.1.1"]);
+    assert!(!foreign.status.success());
+    registry.succeed("bob", "app", &["key", "new"]);
+    let error = stderr_of_failure(registry.mmmpm("bob", "app", &["yank", "my-reverb", "0.1.1"]));
+    assert!(error.contains("belongs to someone else"), "{error}");
+    registry.succeed("alice", "reverb", &["yank", "my-reverb", "0.1.1"]);
+
+    registry.succeed("bob", "app", &["install"]);
+    assert_eq!(locked_versions(&registry), ["my-reverb 0.1.1"]);
+    set_dependencies(&registry, "my-reverb = \"^0.1\"\n");
+    registry.succeed("bob", "app", &["update"]);
+    assert_eq!(locked_versions(&registry), ["my-reverb 0.1.0"]);
+
+    registry.succeed("alice", "reverb", &["yank", "my-reverb", "0.1.1", "--undo"]);
+    registry.succeed("bob", "app", &["update"]);
+    assert_eq!(locked_versions(&registry), ["my-reverb 0.1.1"]);
+}
+
+#[test]
+#[ignore = "needs PostgreSQL"]
+fn request_for_a_name_changes_nothing_by_itself() {
+    let registry = registry_with_synth("request_reset");
+    registry.succeed("bob", "app", &["key", "new"]);
+    let error =
+        stderr_of_failure(registry.mmmpm("alice", "app", &["key", "request-reset", "my-synth"]));
+    assert!(error.contains("already belongs to your key"), "{error}");
+    let output = registry.mmmpm("bob", "app", &["key", "request-reset", "my-synth"]);
+    assert!(output.status.success(), "{output:?}");
+    let envelope: Envelope = serde_json::from_slice(&output.stdout).unwrap();
+    let request = envelope
+        .open::<NameRecord>()
+        .unwrap()
+        .parse_unverified()
+        .unwrap();
+    let work: Work = registry.json("works/my-synth");
+    assert!(request.reset);
+    assert_eq!(request.previous, Some(work.owner));
 }
 
 #[test]

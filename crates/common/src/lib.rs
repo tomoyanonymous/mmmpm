@@ -8,6 +8,7 @@ pub mod name_record;
 pub mod path;
 pub mod release;
 pub mod types;
+pub mod yank;
 
 pub use name::*;
 pub use types::*;
