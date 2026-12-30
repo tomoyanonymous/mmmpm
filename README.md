@@ -76,7 +76,7 @@ mmmpm add my-reverb --git https://github.com/someone/my-reverb --rev <commit has
 
 Both add the package to `mmmpm.toml` and install it. mmmpm runs your `git`, which has to be installed to download these packages, so private repositories work with the credentials that git already uses. mmmpm does not ask for a user name or password, and other people need their own access to install such a package. Submodules are not downloaded.
 
-Add a package from a registry. Without a version requirement, mmmpm accepts everything compatible with the newest version:
+Add a package from a registry. Without a version requirement, mmmpm accepts everything compatible with the newest version that works with your system and mimium:
 
 ```bash
 mmmpm add my-delay
@@ -171,7 +171,9 @@ assets = ["samples", "cover.png"]
 mimium = ">=4.1"
 ```
 
-Both lines have to be above `[dependencies]`. mmmpm does not check the version of mimium yet.
+Both lines have to be above `[dependencies]`.
+
+`add`, `install` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add` and `install` skip this check. Only packages with [native plugins](#native-plugins) need it to be installed first.
 
 ### Native plugins
 A package can contain a plugin for mimium that is written in Rust. This needs mimium 4.2.0 or newer.

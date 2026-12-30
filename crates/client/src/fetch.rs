@@ -8,10 +8,10 @@ use crate::archive::{unpack, ArchiveError};
 use crate::cache::{cache_dir, move_into_place, temporary_directory, CacheError};
 use crate::error::{FileError, FileOperation};
 use crate::mimium::{Mimium, MimiumError};
-use crate::plugin::{select, PluginSystem, UnsupportedSystem};
+use crate::plugin::{select, PluginSystem};
 use crate::project::{read_manifest, ProjectError, MANIFEST_FILE};
 use crate::registry::{Registry, RegistryError};
-use crate::solve::{solve, Conflict, Index, Requirement, Unsolved};
+use crate::solve::{solve, Conflict, Index, Requirement, Unsolved, Unsupported};
 use mmmpm_common::api::ReleaseSummary;
 use mmmpm_common::crypto::Digest;
 use mmmpm_common::dsse::Envelope;
@@ -54,9 +54,9 @@ pub enum FetchError {
         digest: Digest,
         version: Version,
     },
-    #[error("The locked version of a package does not support this system. To select another version, change the requirement in {MANIFEST_FILE}, or remove the package from mmmpm.lock")]
-    LockedSystem(#[source] Box<UnsupportedSystem>),
-    #[error("Failed to find out which native plugins mimium can load")]
+    #[error("The locked version of a package does not work on this computer. To select another version, change the requirement in {MANIFEST_FILE}, or remove the package from mmmpm.lock")]
+    LockedUnsupported(#[source] Unsupported),
+    #[error("Failed to find out what the installed mimium supports")]
     Mimium(#[from] MimiumError),
     #[error("Failed to unpack '{name}' {version}")]
     Unpack {
@@ -120,11 +120,13 @@ struct KnownName {
 
 /// Select versions for the requirements, and download the packages that are not in the cache.
 ///
-/// Versions in the lock file are kept if they satisfy the requirements. `reserved` has the module
+/// Versions in the lock file are kept if they satisfy the requirements, except for the packages in
+/// `unlocked`. The owners in the lock file are checked for all packages. `reserved` has the module
 /// names that packages from other sources use, with a description of each source.
 pub async fn fetch(
     registry: &Registry,
     lock: &PackageLock,
+    unlocked: &[&str],
     requirements: &[Requirement],
     reserved: BTreeMap<String, String>,
     mimium: &Mimium,
@@ -133,6 +135,7 @@ pub async fn fetch(
         reserved,
         locked: lock
             .registry_packages()
+            .filter(|(package, _)| !unlocked.contains(&package.name.as_str()))
             .map(|(package, _)| (package.name.clone(), package.version.clone()))
             .collect(),
         ..Index::default()
@@ -158,7 +161,7 @@ pub async fn fetch(
                 let known = load_release(registry, lock, names.get(&name), &name, &version).await?;
                 let locked = index.locked.get(&name) == Some(&version);
                 let key = (name, version);
-                match host_plugin(&known.release, mimium)? {
+                match supported_plugin(&known.release, mimium)? {
                     Ok(plugin) => {
                         index
                             .dependencies
@@ -167,7 +170,7 @@ pub async fn fetch(
                     }
                     // Everyone who uses the lock file gets the same versions, or none.
                     Err(unsupported) if locked => {
-                        return Err(FetchError::LockedSystem(unsupported))
+                        return Err(FetchError::LockedUnsupported(unsupported))
                     }
                     Err(unsupported) => {
                         index.unsupported.insert(key, unsupported);
@@ -187,11 +190,16 @@ pub async fn fetch(
     Ok(packages)
 }
 
-/// Plugin of a release for this system. Asks mimium only if the release has plugins.
-fn host_plugin(
+/// Plugin of a release for this system, if the release has plugins and works with this mimium.
+/// Asks mimium only if the release has plugins or states a requirement.
+fn supported_plugin(
     release: &Release,
     mimium: &Mimium,
-) -> Result<Result<Option<Artifact>, Box<UnsupportedSystem>>, MimiumError> {
+) -> Result<Result<Option<Artifact>, Unsupported>, MimiumError> {
+    let (name, version) = (&release.name, &release.version);
+    if let Err(other) = mimium.check_version(name, version, release.mimium_req.as_ref())? {
+        return Ok(Err(other.into()));
+    }
     let plugins: Vec<(PluginSystem, Artifact)> = release
         .artifacts
         .iter()
@@ -208,7 +216,9 @@ fn host_plugin(
         return Ok(Ok(None));
     }
     let host = PluginSystem::host(mimium)?;
-    Ok(select(&release.name, &release.version, &host, plugins).map(Some))
+    Ok(select(name, version, &host, plugins)
+        .map(Some)
+        .map_err(Unsupported::from))
 }
 
 async fn load_name(

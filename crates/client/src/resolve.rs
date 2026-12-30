@@ -5,7 +5,7 @@
 
 use crate::fetch::{fetch, FetchError, FetchedPackage};
 use crate::git::{checkout, resolve_tag, validate_url, GitError};
-use crate::mimium::Mimium;
+use crate::mimium::{Mimium, MimiumError, OtherMimium};
 use crate::plugin::{local_plugin, PluginError};
 use crate::project::{read_lock, read_manifest, relative_path, ProjectError};
 use crate::registry::{Registry, RegistryError};
@@ -37,6 +37,10 @@ pub enum ResolveError {
     Registry(#[from] RegistryError),
     #[error(transparent)]
     Fetch(#[from] Box<FetchError>),
+    #[error("Failed to find out which version of mimium is installed")]
+    Mimium(#[from] MimiumError),
+    #[error(transparent)]
+    OtherMimium(#[from] Box<OtherMimium>),
     #[error("Failed to select a native plugin of '{name}'")]
     Plugin { name: String, source: PluginError },
     #[error("'{name}' required by '{required_by}' has the same name as this project")]
@@ -225,11 +229,13 @@ struct Found {
 /// Resolve the direct and transitive dependencies of the project in `project_root`.
 ///
 /// Tags and versions stay as recorded in the lock file while they fit the manifest. `registry`
-/// selects the registry of a project that does not use one yet.
+/// selects the registry of a project that does not use one yet. The packages in `unlocked` get the
+/// newest versions from the registry, whatever the lock file says.
 pub async fn resolve(
     project_root: &Path,
     manifest: &PackageManifest,
     registry: Option<&str>,
+    unlocked: &[&str],
 ) -> Result<Resolution, ResolveError> {
     let project = ResolvedPackage {
         manifest: manifest.clone(),
@@ -239,28 +245,37 @@ pub async fn resolve(
         plugin: None,
     };
     let mimium = Mimium::select();
+    check_mimium(manifest, &mimium)?;
     let lock = read_lock(project_root)?;
     let found = resolve_dependencies(Found::default(), &manifest.name, &project, &lock)?;
     let found = Found {
-        packages: with_local_plugins(found.packages, &mimium)?,
+        packages: check_local_packages(found.packages, &mimium)?,
         ..found
     };
     let resolution = if found.requirements.is_empty() {
         found.packages
     } else {
         let registry = Registry::for_project(registry, &lock)?;
-        resolve_registry_packages(found, &manifest.name, &registry, &lock, &mimium).await?
+        resolve_registry_packages(found, &manifest.name, &registry, &lock, unlocked, &mimium)
+            .await?
     };
     check_module_names(&manifest.name, &resolution)?;
     Ok(resolution)
 }
 
-/// Select the plugins of packages in directories, whose manifests list them.
-fn with_local_plugins(packages: Resolution, mimium: &Mimium) -> Result<Resolution, ResolveError> {
+/// Stop if the installed mimium is not one that the package needs.
+fn check_mimium(manifest: &PackageManifest, mimium: &Mimium) -> Result<(), ResolveError> {
+    let required = manifest.mimium_req.as_ref();
+    Ok(mimium.check_version(&manifest.name, &manifest.version, required)??)
+}
+
+/// Select the plugins of packages in directories, and check which mimium they need.
+fn check_local_packages(packages: Resolution, mimium: &Mimium) -> Result<Resolution, ResolveError> {
     packages
         .into_iter()
         .map(|(name, package)| {
             let manifest = &package.manifest;
+            check_mimium(manifest, mimium)?;
             let plugin = local_plugin(
                 &package.root,
                 &name,
@@ -288,6 +303,7 @@ async fn resolve_registry_packages(
     project_name: &str,
     registry: &Registry,
     lock: &PackageLock,
+    unlocked: &[&str],
     mimium: &Mimium,
 ) -> Result<Resolution, ResolveError> {
     let reserved = found
@@ -296,9 +312,16 @@ async fn resolve_registry_packages(
         .map(|(name, package)| (module_name(name), package.location()))
         .chain([(module_name(project_name), "this project".to_string())])
         .collect();
-    let fetched = fetch(registry, lock, &found.requirements, reserved, mimium)
-        .await
-        .map_err(Box::new)?;
+    let fetched = fetch(
+        registry,
+        lock,
+        unlocked,
+        &found.requirements,
+        reserved,
+        mimium,
+    )
+    .await
+    .map_err(Box::new)?;
     let fetched = fetched
         .into_iter()
         .map(|(name, package)| (name, from_registry(package, registry)));
