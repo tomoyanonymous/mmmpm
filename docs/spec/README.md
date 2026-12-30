@@ -205,7 +205,7 @@ Tables (high-level):
 - `works(id, name UNIQUE, module_name UNIQUE, blocked_reason, created_at)`
 - `name_records(digest PK, work_id FK, position, payload, signatures, created_at)`, where `(work_id, position)` is unique and the highest position is the latest record
 - `yanks(digest PK, release FK, payload, signatures, created_at)`
-- `release_files(release FK, file, size)`, the files of the releases that are not removed
+- `release_files(release FK, file, size)`. The rows of a removed release stay until its files are deleted
 - `releases(digest PK, work_id FK, version, version_key, payload, signatures, yanked, last_yank, removed_at, removed_reason, created_at)`, where `version_key` is the version without build metadata and `(work_id, version_key)` is unique
 - `labels(pubkey PK, created_at)`
 - `label_states(digest PK, label_pubkey FK, prev_digest, payload, signatures, issued_at)`

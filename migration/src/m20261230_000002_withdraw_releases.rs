@@ -1,6 +1,8 @@
 //! Yank statements, removed releases, blocked names, and the files of each release
 
+use sea_orm_migration::sea_orm::Statement;
 use sea_orm_migration::{prelude::*, schema::*};
+use serde::Deserialize;
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -72,17 +74,7 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        // Releases that were published before this migration
-        manager
-            .get_connection()
-            .execute_unprepared(
-                "INSERT INTO release_files (release, file, size)
-                 SELECT DISTINCT releases.digest, artifact->>'digest', (artifact->>'size')::bigint
-                 FROM releases, jsonb_array_elements(
-                     convert_from(releases.payload, 'UTF8')::jsonb->'artifacts') AS artifact",
-            )
-            .await?;
-        Ok(())
+        add_files_of_earlier_releases(manager.get_connection()).await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -111,6 +103,48 @@ impl MigrationTrait for Migration {
             )
             .await
     }
+}
+
+/// Part of a signed release that is needed here
+#[derive(Deserialize)]
+struct Release {
+    artifacts: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    digest: String,
+    size: i64,
+}
+
+/// PostgreSQL cannot read every payload as JSON, because it does not support null characters.
+async fn add_files_of_earlier_releases(db: &SchemaManagerConnection<'_>) -> Result<(), DbErr> {
+    let rows = db
+        .query_all(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT digest, payload FROM releases",
+        ))
+        .await?;
+    for row in rows {
+        let digest: String = row.try_get("", "digest")?;
+        let payload: Vec<u8> = row.try_get("", "payload")?;
+        let release: Release = serde_json::from_slice(&payload)
+            .map_err(|error| DbErr::Migration(error.to_string()))?;
+        for artifact in release.artifacts {
+            db.execute(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "INSERT INTO release_files (release, file, size) VALUES ($1, $2, $3)
+                 ON CONFLICT DO NOTHING",
+                [
+                    digest.clone().into(),
+                    artifact.digest.into(),
+                    artifact.size.into(),
+                ],
+            ))
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(DeriveIden)]
@@ -143,7 +177,7 @@ enum Yanks {
     CreatedAt,
 }
 
-/// Files of the releases that are not removed
+/// Files of the releases. Rows of removed releases stay until the file is deleted.
 #[derive(DeriveIden)]
 enum ReleaseFiles {
     Table,

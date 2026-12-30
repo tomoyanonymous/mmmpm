@@ -5,27 +5,31 @@
 use crate::entity::{release, release_file, work};
 use crate::error::RegistryError;
 use crate::registry::{
-    add_name_record, find_work, latest_record, trusted_history, version_key, Registry,
+    add_name_record, check_time, find_work, latest_record, lock_work, trusted_history, version_key,
+    Registry,
 };
 use chrono::Utc;
+use futures_util::{stream, TryStreamExt};
 use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::Envelope;
 use mmmpm_common::name_record::NameRecord;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
-    TransactionTrait,
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement, TransactionTrait,
 };
 use semver::Version;
 
 /// Result of removing releases
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removal {
+    /// Releases that were not removed before
     pub releases: u64,
-    /// Files that were deleted
+    /// Number of files that were deleted
     pub deleted: usize,
-    /// Files that were not in the storage
+    /// Number of files that are not in the storage
     pub missing: usize,
+    /// Releases that keep files of the removed ones available, as name and version
+    pub sharing: Vec<String>,
 }
 
 /// Change of the owner of a name
@@ -34,6 +38,8 @@ pub struct OwnerReset {
     pub name: String,
     pub old_keys: Vec<PublicKey>,
     pub new_keys: Vec<PublicKey>,
+    /// Why the new owner cannot publish, if the name is blocked
+    pub blocked: Option<String>,
 }
 
 /// Files that no visible release uses any more
@@ -44,17 +50,84 @@ const UNUSED_FILES: &str = "SELECT DISTINCT file FROM release_files \
         JOIN releases AS visible ON visible.digest = other.release \
         WHERE other.file = release_files.file AND visible.removed_at IS NULL)";
 
+/// Visible releases that have a file of a removed release of the name `$1`
+const SHARING_RELEASES: &str = "SELECT DISTINCT works.name || ' ' || visible.version AS release \
+    FROM releases \
+    JOIN release_files ON release_files.release = releases.digest \
+    JOIN release_files AS other ON other.file = release_files.file \
+    JOIN releases AS visible ON visible.digest = other.release \
+    JOIN works ON works.id = visible.work_id \
+    WHERE releases.work_id = $1 AND releases.removed_at IS NOT NULL \
+        AND visible.removed_at IS NULL \
+    ORDER BY release";
+
 impl Registry {
     /// Remove a version, or all versions of a name, with the files that nothing else uses.
     ///
     /// A removed version cannot be published again. If all versions are removed, the name is also
-    /// blocked.
+    /// blocked. If deleting the files fails, the releases are removed nevertheless, and another
+    /// call deletes the remaining files.
     pub async fn remove(
         &self,
         name: &str,
         version: Option<&Version>,
         reason: &str,
     ) -> Result<Removal, RegistryError> {
+        let transaction = self.db.begin().await?;
+        let work = lock_work(&transaction, name).await?;
+        let with_version = |version: &Version| {
+            release::Column::WorkId
+                .eq(work.id)
+                .and(release::Column::VersionKey.eq(version_key(version)))
+        };
+        if let Some(version) = version {
+            release::Entity::find()
+                .filter(with_version(version))
+                .one(&transaction)
+                .await?
+                .ok_or_else(|| RegistryError::UnknownVersion {
+                    name: work.name.clone(),
+                    version: version.clone(),
+                })?;
+        } else {
+            set_block(&transaction, &work, Some(reason)).await?;
+        }
+        let releases = release::Entity::update_many()
+            .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
+            .col_expr(release::Column::RemovedReason, Expr::value(reason))
+            .filter(version.map_or_else(|| release::Column::WorkId.eq(work.id), with_version))
+            .filter(release::Column::RemovedAt.is_null())
+            .exec(&transaction)
+            .await?
+            .rows_affected;
+        transaction.commit().await?;
+
+        let (deleted, missing) = self.delete_unused_files().await?;
+        let sharing = self
+            .db
+            .query_all(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                SHARING_RELEASES,
+                [work.id.into()],
+            ))
+            .await?
+            .into_iter()
+            .map(|row| row.try_get("", "release"))
+            .collect::<Result<_, _>>()?;
+        Ok(Removal {
+            releases,
+            deleted,
+            missing,
+            sharing,
+        })
+    }
+
+    /// Delete the files that only removed releases have. Returns the numbers of files that were
+    /// deleted, and that are not in the storage.
+    ///
+    /// The database remembers the missing files, because they may be in the storage of the server
+    /// if the operator selected another one by mistake.
+    async fn delete_unused_files(&self) -> Result<(usize, usize), RegistryError> {
         let transaction = self.db.begin().await?;
         // No release can start to use one of the files until the end of the transaction.
         transaction
@@ -63,31 +136,7 @@ impl Registry {
                 Self::FILE_LOCK
             ))
             .await?;
-        let work = find_work(&transaction, name).await?;
-        let of_name = release::Entity::update_many()
-            .col_expr(release::Column::RemovedAt, Expr::value(Utc::now()))
-            .col_expr(release::Column::RemovedReason, Expr::value(reason))
-            .filter(release::Column::WorkId.eq(work.id))
-            .filter(release::Column::RemovedAt.is_null());
-        let removed = match version {
-            Some(version) => of_name.filter(release::Column::VersionKey.eq(version_key(version))),
-            None => of_name,
-        }
-        .exec(&transaction)
-        .await?
-        .rows_affected;
-        match version {
-            Some(version) if removed == 0 => {
-                return Err(RegistryError::UnknownVersion {
-                    name: work.name,
-                    version: version.clone(),
-                })
-            }
-            Some(_) => {}
-            None => set_block(&transaction, &work, Some(reason)).await?,
-        }
-
-        let files = transaction
+        let unused = transaction
             .query_all(Statement::from_string(DbBackend::Postgres, UNUSED_FILES))
             .await?
             .into_iter()
@@ -97,28 +146,21 @@ impl Registry {
                     .map_err(RegistryError::StoredDigest)
             })
             .collect::<Result<Vec<Digest>, RegistryError>>()?;
-        // Deleted before the commit: if this fails, the operator can repeat the command.
-        let mut deleted = 0;
-        for file in &files {
-            deleted += usize::from(self.storage.remove(file).await?);
-        }
-        release_file::Entity::delete_many()
-            .filter(
-                release_file::Column::Release.in_subquery(sea_orm::QueryTrait::into_query(
-                    release::Entity::find()
-                        .select_only()
-                        .column(release::Column::Digest)
-                        .filter(release::Column::RemovedAt.is_not_null()),
-                )),
+        let total = unused.len();
+        let deleted: Vec<Digest> = stream::iter(unused.into_iter().map(Ok::<_, RegistryError>))
+            .try_filter_map(
+                |file| async move { Ok(self.storage.remove(&file).await?.then_some(file)) },
             )
-            .exec(&transaction)
+            .try_collect()
             .await?;
+        for file in &deleted {
+            release_file::Entity::delete_many()
+                .filter(release_file::Column::File.eq(file.to_string()))
+                .exec(&transaction)
+                .await?;
+        }
         transaction.commit().await?;
-        Ok(Removal {
-            releases: removed,
-            deleted,
-            missing: files.len() - deleted,
-        })
+        Ok((deleted.len(), total - deleted.len()))
     }
 
     /// Accept no releases and owners for a name, or accept them again if there is no `reason`.
@@ -152,13 +194,9 @@ impl Registry {
         if !record.reset {
             return Err(RegistryError::NoReset);
         }
+        check_time(&record.created_at)?;
         // The lock orders this after a record that the owner publishes at the same time.
-        let work = work::Entity::find()
-            .filter(work::Column::Name.eq(&record.name))
-            .lock_exclusive()
-            .one(db)
-            .await?
-            .ok_or_else(|| RegistryError::UnknownName(record.name.clone()))?;
+        let work = lock_work(db, &record.name).await?;
         let last = latest_record(db, work.id)
             .await?
             .ok_or_else(|| RegistryError::NoStoredRecord(work.name.clone()))?;
@@ -178,6 +216,7 @@ impl Registry {
                 .map(<[PublicKey]>::to_vec)
                 .unwrap_or_default(),
             new_keys: record.keys,
+            blocked: work.blocked_reason.clone(),
         };
         Ok((work, position, reset))
     }

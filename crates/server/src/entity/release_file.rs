@@ -1,4 +1,4 @@
-//! Files of the releases that are not removed
+//! Files of the releases. Rows of removed releases stay until the file is deleted.
 
 use sea_orm::entity::prelude::*;
 

@@ -3,7 +3,6 @@
 use crate::key::{author_public_key, author_signing_key, KeyError};
 use crate::publish::now;
 use crate::registry::{Registry, RegistryError};
-use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::dsse::{Envelope, EnvelopeError};
 use mmmpm_common::name_record::{NameRecord, NameRecordVersion};
 use mmmpm_common::yank::{Yank, YankVersion};
@@ -26,7 +25,7 @@ pub enum YankError {
     #[error("'{name}' has no version {version}")]
     UnknownVersion { name: String, version: Version },
     #[error("The name '{name}' belongs to someone else. Your key is {key}")]
-    NotOwner { name: String, key: PublicKey },
+    NotOwner { name: String, key: String },
     #[error("The name '{0}' already belongs to your key")]
     AlreadyOwner(String),
     #[error("Failed to sign the request")]
@@ -57,7 +56,7 @@ pub async fn handle_yank(
     if !history.keys(&owner).is_some_and(|keys| keys.contains(&key)) {
         return Err(YankError::NotOwner {
             name: name.to_string(),
-            key,
+            key: key.to_string(),
         });
     }
     let release = registry

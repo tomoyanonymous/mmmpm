@@ -767,6 +767,7 @@ async fn operator_removes_releases_and_only_unused_files() {
         (removal.releases, removal.deleted, removal.missing),
         (1, 1, 0)
     );
+    assert_eq!(removal.sharing, ["my-synth 1.1.0"]);
     assert_eq!(server.stored_files(), 1);
     let work: Work = server.get("/v1/works/my-synth").await;
     assert_eq!(versions(&work), ["1.1.0"]);
@@ -784,9 +785,20 @@ async fn operator_removes_releases_and_only_unused_files() {
         server.refuse(RELEASE, &again).await,
         refusal(409, "version_exists")
     );
-    assert!(server
+    // Repeating the command changes nothing.
+    let removal = server
         .registry
         .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (0, 0, 0)
+    );
+    let unknown = "3.0.0".parse().unwrap();
+    assert!(server
+        .registry
+        .remove("my-synth", Some(&unknown), "malware")
         .await
         .is_err());
 
@@ -806,6 +818,11 @@ async fn operator_removes_releases_and_only_unused_files() {
             refusal(403, "name_blocked")
         );
     }
+    let statement = sign(&yank(owner, digest, false, None), &[1]);
+    assert_eq!(
+        server.refuse(YANK, &statement).await,
+        refusal(403, "name_blocked")
+    );
     server.registry.block("my-synth", None).await.unwrap();
     server.publish(RELEASE, &next).await;
     assert_eq!(server.stored_files(), 1);
@@ -826,7 +843,13 @@ async fn operator_gives_a_name_to_a_new_owner() {
         sign(&record, &[signer])
     };
     // The new owner has to have the key, and nobody can use a request for an earlier state.
+    let without_time = NameRecord {
+        reset: true,
+        created_at: "yesterday".to_string(),
+        ..record("my-synth", 2, Some(owner))
+    };
     for request in [
+        sign(&without_time, &[2]),
         reset(owner, 1),
         reset(Digest::of(b""), 2),
         sign(&record("my-synth", 2, Some(owner)), &[1, 2]),
@@ -856,14 +879,76 @@ async fn operator_gives_a_name_to_a_new_owner() {
 
 #[actix_web::test]
 #[ignore = "needs PostgreSQL"]
-async fn migration_finds_the_files_of_earlier_releases() {
-    let server = TestRegistry::new("migration").await;
+async fn files_can_be_deleted_after_selecting_the_right_storage() {
+    let server = TestRegistry::new("storage").await;
     let owner = server
         .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
         .await;
     server
         .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
         .await;
+    let empty = tempfile::tempdir().unwrap();
+    let storage = Storage::open(empty.path().to_str().unwrap(), []).unwrap();
+    let elsewhere = Registry::new(server.db.clone(), REGISTRY, storage);
+    let version = "1.0.0".parse().unwrap();
+    let removal = elsewhere
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (1, 0, 1)
+    );
+    assert_eq!(server.stored_files(), 1);
+    let removal = server
+        .registry
+        .remove("my-synth", Some(&version), "malware")
+        .await
+        .unwrap();
+    assert_eq!(
+        (removal.releases, removal.deleted, removal.missing),
+        (0, 1, 0)
+    );
+    assert_eq!(server.stored_files(), 0);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn removal_wins_against_simultaneous_requests() {
+    let server = TestRegistry::new("simultaneous").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    let digest = server
+        .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))
+        .await;
+    let next = sign(&release("my-synth", owner, "2.0.0"), &[1]);
+    let statement = sign(&yank(owner, digest, true, None), &[1]);
+    // Whatever comes first, nothing is visible at the end, and no file is left.
+    let (removal, _, _) = tokio::join!(
+        server.registry.remove("my-synth", None, "spam"),
+        server.post(RELEASE, &next),
+        server.post(YANK, &statement),
+    );
+    removal.unwrap();
+    let work: Work = server.get("/v1/works/my-synth").await;
+    assert_eq!(versions(&work), [""; 0]);
+    assert_eq!(server.stored_files(), 0);
+    server.remove().await;
+}
+
+#[actix_web::test]
+#[ignore = "needs PostgreSQL"]
+async fn migration_finds_the_files_of_earlier_releases() {
+    let server = TestRegistry::new("migration").await;
+    let owner = server
+        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
+        .await;
+    // PostgreSQL cannot read this title as JSON.
+    let mut earlier = release("my-synth", owner, "1.0.0");
+    earlier.metadata.title = Some("a\0b".to_string());
+    server.publish(RELEASE, &sign(&earlier, &[1])).await;
     Migrator::down(&server.db, Some(1)).await.unwrap();
     Migrator::up(&server.db, None).await.unwrap();
     let removal = server

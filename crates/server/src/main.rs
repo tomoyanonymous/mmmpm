@@ -142,8 +142,14 @@ async fn run() -> Result<(), ServerError> {
             );
             if removal.missing > 0 {
                 eprintln!(
-                    "{} files were not in the storage. Check that MMMPM_STORAGE is the one of the server",
+                    "{} files are not in the storage. If MMMPM_STORAGE is not the one of the server, correct it and repeat the command",
                     removal.missing
+                );
+            }
+            if !removal.sharing.is_empty() {
+                eprintln!(
+                    "Files of the removed releases stay available, because these releases have them too: {}",
+                    removal.sharing.join(", ")
                 );
             }
             Ok(())
@@ -179,6 +185,9 @@ async fn run() -> Result<(), ServerError> {
             )?;
             registry.reset_owner(&envelope).await?;
             println!("The name '{}' has a new owner", reset.name);
+            if let Some(reason) = reset.blocked {
+                println!("The name is still blocked: {reason}");
+            }
             Ok(())
         }
     }

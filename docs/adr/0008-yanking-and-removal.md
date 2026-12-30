@@ -22,11 +22,11 @@ Clients only see the flag `yanked`. They do not verify the statement, because a 
 The operator can remove a version, or all versions of a name, with a reason that is public.
 
 - The registry deletes the files that no other release uses.
-- The release is not listed, and requests for it are answered with the reason (status 410). This also stops projects that have it in their lock file.
+- The release is not listed, and requests for it are answered with the reason (status 410). This also stops projects that have it in their lock file, unless it is in the cache of the user.
 - The version number stays used, and the same release cannot be published again.
 - The registry keeps the signed release in its database, as evidence of who published it.
 
-The operator can also block a name, so that its owner cannot publish releases or change keys. This happens automatically if all versions are removed. The name is not given to someone else by this.
+The operator can also block a name, so that its owner cannot publish releases, change keys, or yank. This happens automatically if all versions are removed. The name is not given to someone else by this.
 
 ### New owner for a name
 

@@ -16,7 +16,7 @@ use sea_orm::prelude::DateTimeWithTimeZone;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, ConnectionTrait, DbConn,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 use semver::{BuildMetadata, Version};
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,35 +167,25 @@ impl Registry {
         envelope: &Envelope,
         files: ReceivedFiles,
     ) -> Result<Stored, RegistryError> {
-        // Files are stored first, so that a visible release always has its files.
-        let removed_before = count_removed(&self.db).await?;
-        self.store(&files).await?;
-
         let name = release_name(envelope)?;
         let transaction = self.db.begin().await?;
+        // Until the commit, the operator cannot delete files that this release shares.
         transaction
             .execute_unprepared(&format!(
                 "SELECT pg_advisory_xact_lock_shared({})",
                 Self::FILE_LOCK
             ))
             .await?;
-        // A file that existed already may have been deleted with a removed release. From here on,
-        // the lock prevents that.
-        if count_removed(&transaction).await? != removed_before {
-            self.store(&files).await?;
-        }
         // The lock keeps the owner and the versions of the name unchanged until the commit. They
         // may have changed while the files were sent, so the release is checked again.
-        let work = work::Entity::find()
-            .filter(work::Column::Name.eq(&name))
-            .lock_exclusive()
-            .one(&transaction)
-            .await?
-            .ok_or(RegistryError::UnknownName(name))?;
+        let work = lock_work(&transaction, &name).await?;
         let verified = match self.check_release_of(&transaction, &work, envelope).await? {
             ReleaseCheck::Before(digest) => return Ok(Stored::Before(digest)),
             ReleaseCheck::New(verified) => verified,
         };
+        // Stored before the commit, so that a visible release always has its files, and after the
+        // check, so that a refused release does not bring back files that were removed.
+        self.store(&files).await?;
         let version = &verified.release().version;
         release::ActiveModel {
             digest: Set(verified.digest().to_string()),
@@ -235,12 +225,7 @@ impl Registry {
         check_time(&claimed.created_at)?;
 
         let transaction = self.db.begin().await?;
-        let work = work::Entity::find()
-            .filter(work::Column::Name.eq(&claimed.name))
-            .lock_exclusive()
-            .one(&transaction)
-            .await?
-            .ok_or_else(|| RegistryError::UnknownName(claimed.name.clone()))?;
+        let work = lock_work(&transaction, &claimed.name).await?;
         if yank::Entity::find_by_id(digest.to_string())
             .one(&transaction)
             .await?
@@ -248,6 +233,7 @@ impl Registry {
         {
             return Ok(Stored::Before(digest));
         }
+        check_not_blocked(&work)?;
         let owner = current_owner(&transaction, &work).await?;
         if claimed.name_record != owner.owner() {
             return Err(RegistryError::OwnerNotLatest {
@@ -439,6 +425,19 @@ async fn claim_name(db: &impl ConnectionTrait, name: &str) -> Result<work::Model
         .ok_or_else(|| RegistryError::UnknownName(name.to_string()))
 }
 
+/// Find a registered name, and keep others from changing it until the end of the transaction.
+pub(crate) async fn lock_work(
+    db: &impl ConnectionTrait,
+    name: &str,
+) -> Result<work::Model, RegistryError> {
+    work::Entity::find()
+        .filter(work::Column::Name.eq(name))
+        .lock_exclusive()
+        .one(db)
+        .await?
+        .ok_or_else(|| RegistryError::UnknownName(name.to_string()))
+}
+
 pub(crate) async fn find_work(
     db: &impl ConnectionTrait,
     name: &str,
@@ -499,13 +498,6 @@ async fn add_release_files(
         .exec_without_returning(db)
         .await?;
     Ok(())
-}
-
-async fn count_removed(db: &impl ConnectionTrait) -> Result<u64, RegistryError> {
-    Ok(release::Entity::find()
-        .filter(release::Column::RemovedAt.is_not_null())
-        .count(db)
-        .await?)
 }
 
 fn check_not_blocked(work: &work::Model) -> Result<(), RegistryError> {
@@ -615,7 +607,7 @@ fn check_key_hints(envelope: &Envelope) -> Result<(), RegistryError> {
     }
 }
 
-fn check_time(text: &str) -> Result<(), RegistryError> {
+pub(crate) fn check_time(text: &str) -> Result<(), RegistryError> {
     DateTime::parse_from_rfc3339(text)
         .map(|_| ())
         .map_err(|_| RegistryError::CreatedAt(text.to_string()))
