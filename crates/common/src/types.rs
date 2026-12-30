@@ -1,7 +1,7 @@
 use crate::crypto::Digest;
 use crate::name::module_name;
 use semver::{Version, VersionReq};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -127,13 +127,16 @@ pub struct PackageManifest {
     pub title: Option<String>,
     /// Semantic version
     pub version: Version,
-    /// Author name
-    pub author: String,
-    /// Author email (optional)
+    /// Names of the people and generative models that made the package. The order has no meaning.
+    pub authors: Vec<String>,
+    /// One email address for questions about the package (optional)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub author_email: Option<String>,
+    pub contact_email: Option<String>,
     /// License identifier (e.g., "MIT", "Apache-2.0")
     pub license: String,
+    /// License of the samples, if it differs from `license`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub samples_license: Option<String>,
     /// Project/repository URL (optional)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -149,12 +152,48 @@ pub struct PackageManifest {
     /// Large files and directories, such as recordings, that are published beside the archive
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub assets: Vec<String>,
+    /// Use of generative AI, if the authors declare it
+    #[serde(
+        default,
+        deserialize_with = "strict_ai_use",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ai: Option<AiUse>,
     /// Dependencies by package name
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub dependencies: BTreeMap<String, Dependency>,
     /// Native plugin, built for each supported system
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginConfig>,
+}
+
+/// Generative models that were used for a package, declared as `[ai]` in mmmpm.toml
+///
+/// `None` means that the authors do not say, and an empty list that they used no model.
+/// Unknown fields are ignored in a release, so that later versions can add more kinds of content.
+/// In mmmpm.toml they are errors, see [`strict_ai_use`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiUse {
+    /// Models that wrote code
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<Vec<String>>,
+    /// Models that made samples, such as recordings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<Vec<String>>,
+}
+
+/// Read `[ai]` of mmmpm.toml, where an unknown field is a mistake.
+///
+/// Without this, a field of the package that is written below `[ai]` would get lost.
+fn strict_ai_use<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<AiUse>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictAiUse {
+        code: Option<Vec<String>>,
+        samples: Option<Vec<String>>,
+    }
+    let StrictAiUse { code, samples } = StrictAiUse::deserialize(deserializer)?;
+    Ok(Some(AiUse { code, samples }))
 }
 
 /// Part of [`PluginConfig::dir`] that stands for the target triple of a system
@@ -186,14 +225,16 @@ impl Default for PackageManifest {
             name: String::new(),
             title: None,
             version: Version::new(0, 1, 0),
-            author: String::new(),
-            author_email: None,
+            authors: Vec::new(),
+            contact_email: None,
             license: "MIT".to_string(),
+            samples_license: None,
             url: None,
             package_type: PackageType::default(),
             entry: None,
             mimium_req: None,
             assets: Vec::new(),
+            ai: None,
             dependencies: BTreeMap::new(),
             plugin: None,
         }
@@ -302,7 +343,7 @@ mod tests {
 
     fn manifest(extra: &str) -> Result<PackageManifest, toml::de::Error> {
         toml::from_str(&format!(
-            "name = \"my-synth\"\nversion = \"0.1.0\"\nauthor = \"a\"\nlicense = \"MIT\"\n{extra}"
+            "name = \"my-synth\"\nversion = \"0.1.0\"\nauthors = [\"a\"]\nlicense = \"MIT\"\n{extra}"
         ))
     }
 
@@ -354,6 +395,31 @@ mod tests {
             reference(", rev = \"0123456\""),
             Err(GitReferenceError::IncompleteHash("0123456".to_string()))
         );
+    }
+
+    #[test]
+    fn ai_use_distinguishes_none_from_undeclared() {
+        let ai = |extra| manifest(&format!("type = \"work\"\n{extra}")).unwrap().ai;
+        assert_eq!(ai(""), None);
+        assert_eq!(
+            ai("[ai]\ncode = [\"Some Model 1\"]\n"),
+            Some(AiUse {
+                code: Some(vec!["Some Model 1".to_string()]),
+                samples: None
+            })
+        );
+        assert_eq!(ai("[ai]\nsamples = []\n").unwrap().samples, Some(vec![]));
+    }
+
+    #[test]
+    fn misplaced_field_in_ai_is_rejected() {
+        let error = manifest("type = \"work\"\n[ai]\ncode = []\nassets = [\"samples\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `assets`"), "{error}");
+        // A release from a later version can have more fields.
+        let released: AiUse = serde_json::from_str(r#"{"code":[],"video":["a"]}"#).unwrap();
+        assert_eq!(released.code, Some(vec![]));
     }
 
     #[test]

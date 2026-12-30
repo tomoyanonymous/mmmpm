@@ -250,7 +250,10 @@ fn test_init_manifest_is_valid_toml() {
         toml_value.get("version").is_some(),
         "Missing 'version' field"
     );
-    assert!(toml_value.get("author").is_some(), "Missing 'author' field");
+    assert!(
+        toml_value.get("authors").is_some(),
+        "Missing 'authors' field"
+    );
     assert!(
         toml_value.get("license").is_some(),
         "Missing 'license' field"
@@ -313,9 +316,9 @@ fn test_init_asks_for_author_once() {
     };
 
     let first = init("Ann\nann@example.com\n");
-    assert!(first.contains("author = \"Ann\""), "{first}");
+    assert!(first.contains("authors = [\"Ann\"]"), "{first}");
     assert!(
-        first.contains("author_email = \"ann@example.com\""),
+        first.contains("contact_email = \"ann@example.com\""),
         "{first}"
     );
     assert_eq!(init(""), first);

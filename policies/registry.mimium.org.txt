@@ -5,11 +5,11 @@ This policy applies only to the registry at https://registry.mimium.org. Other r
 
 NAMES
 
-- The first author who publishes a name owns it.
+- The first person who publishes a name owns it. The key that is registered for the name decides who can publish. Being listed in "authors" in mmmpm.toml gives no rights to the name.
 - Do not reserve names. A package needs something that others can use, or visible work towards it. Do not buy or sell names.
 - If you want a name that someone else has, ask its owner. The operator does not give away the name of a package that is in use, even if nobody develops it any more.
-- The operator can remove a package that only reserves a name, and give the name to someone who wants to use it. The operator first tries to contact the author, and waits 30 days for an answer. In a case of mass registration, there is no notice.
-- If you lost all of your keys, the operator can register a new key for your name, if you can show that you are the author.
+- The operator can remove a package that only reserves a name, and give the name to someone who wants to use it. The operator first tries to contact the owner, and waits 30 days for an answer. In a case of mass registration, there is no notice.
+- If you lost all of your keys, the operator can register a new key for your name, if you can show that you are the person who registered it.
 
 
 PERMANENT VERSIONS
@@ -22,22 +22,40 @@ WHAT YOU MUST NOT PUBLISH
 - Programs that harm users, such as malware, or that hide what they do.
 - Content that violates the law, or the rights of others. This includes samples and recordings that you may not distribute.
 - Packages that pretend to come from someone else, or that use a similar name to deceive.
+- Cloned voices of real people without their consent, and works that are presented as made by a real person who did not make them.
 - Harassment, threats, and private data of others.
 - Spam, and files that have nothing to do with a package for mimium.
 
 Do not try to get around the limits of the registry.
 
 
+USE OF AI
+
+You may publish packages that were made with AI. If a generative model wrote code in your package, or made samples that it uses, we strongly recommend that you credit the model by its name in mmmpm.toml, as one of the authors and under [ai]:
+
+    authors = ["Your Name", "Claude Opus 5.6"]
+
+    [ai]
+    code = ["Claude Opus 5.6"]
+    samples = []
+
+If you do not want to list a model as an author, name it under [ai] only. An empty list says that no model was used for that part. Leave a line out if you do not want to say.
+
+This is a recommendation, not a condition for publishing. You are responsible for everything in your package, also for what a model made. The other rules apply in the same way.
+
+The operator does not use what you publish to train AI models. Published packages are public, so the operator cannot promise that nobody else does. What others may do depends on your licenses and on the law. If your samples have another license than your code, write it in "samples_license".
+
+
 ENFORCEMENT
 
-The operator does not check packages before they are published. A package in the registry is not a recommendation. Before you allow a native plugin, look at the code of the package and find out who its author is. A native plugin can do everything that you can do on your computer.
+The operator does not check packages before they are published. A package in the registry is not a recommendation. Before you allow a native plugin, look at the code of the package and find out who published it. A native plugin can do everything that you can do on your computer.
 
-The operator can remove versions and packages that violate this policy, and block names. The reason is public. In cases without urgency, the author is asked first.
+The operator can remove versions and packages that violate this policy, and block names. The reason is public. In cases without urgency, the owner is asked first.
 
 
 WHAT THE REGISTRY STORES ABOUT YOU
 
-- Everything that you publish is public, including the author in mmmpm.toml and your public key.
+- Everything that you publish is public, including your public key, and what you write in mmmpm.toml, such as the authors, the email address, and the use of AI.
 - The registry stores when your key was confirmed, and when you agreed to which version of this policy, with a signature.
 - The page for the confirmation uses Cloudflare Turnstile, which receives your network address.
 

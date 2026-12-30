@@ -1,6 +1,6 @@
 name = "example-gain"
 version = "0.1.0"
-author = "mmmpm contributors"
+authors = ["mmmpm contributors"]
 license = "MIT"
 type = "library"
 entry = "example_gain.mmm"

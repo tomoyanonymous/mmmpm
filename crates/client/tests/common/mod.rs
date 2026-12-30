@@ -77,7 +77,7 @@ pub fn package(workspace: &Path, directory: &str, name: &str, dependencies: &str
     write(
         workspace.join(directory).join("mmmpm.toml"),
         &format!(
-            "name = \"{name}\"\nversion = \"0.1.0\"\nauthor = \"a\"\nlicense = \"MIT\"\ntype = \"library\"\nentry = \"{directory}.mmm\"\n\n[dependencies]\n{dependencies}"
+            "name = \"{name}\"\nversion = \"0.1.0\"\nauthors = [\"a\"]\nlicense = \"MIT\"\ntype = \"library\"\nentry = \"{directory}.mmm\"\n\n[dependencies]\n{dependencies}"
         ),
     );
     write(

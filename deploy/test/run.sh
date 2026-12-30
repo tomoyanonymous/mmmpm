@@ -63,7 +63,7 @@ client() ( # <directory> <arguments>...
 
 package() { # <name> <more lines of the manifest>
     mkdir "$work/$1"
-    printf 'name = "%s"\nversion = "1.0.0"\nauthor = "test"\nlicense = "MIT"\ntype = "library"\n%s\n' "$1" "$2" >"$work/$1/mmmpm.toml"
+    printf 'name = "%s"\nversion = "1.0.0"\nauthors = ["test"]\nlicense = "MIT"\ntype = "library"\n%s\n' "$1" "$2" >"$work/$1/mmmpm.toml"
     echo 'fn one(){ 1.0 }' >"$work/$1/$1.mmm"
 }
 

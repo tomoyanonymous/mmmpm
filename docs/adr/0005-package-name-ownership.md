@@ -11,7 +11,7 @@ mimium separates functions by module name only, so a project cannot load two pac
 
 ## Decision
 
-The first author who publishes a name in a registry owns it there. [crates.io allocates names in the same way](https://doc.rust-lang.org/cargo/reference/publishing.html).
+The first person who publishes a name in a registry owns it there. [crates.io allocates names in the same way](https://doc.rust-lang.org/cargo/reference/publishing.html).
 
 ### Names
 

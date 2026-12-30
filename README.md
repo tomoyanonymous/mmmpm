@@ -27,13 +27,15 @@ mmmpm init <package-name>
 This generates a `mmmpm.toml` manifest file with:
 - **name**: Package identifier (lowercase letters, numbers, hyphens, underscores only)
 - **version**: Semantic version (defaults to 0.1.0)
-- **author**: Your name (auto-detected from git config or saved config)
-- **author_email**: Your email (optional)
+- **authors**: Names of everyone who made the package. `init` enters your name (auto-detected from git config or saved config). At least one name is needed, and the order has no meaning. The names are part of each signed release, but do not decide who can publish: that depends on the [key](#publish-a-package)
+- **contact_email**: One email address for questions about the package (optional). `init` enters the address from the same place as your name. It is public once you publish, so remove it if you do not want that
 - **license**: License identifier (defaults to MIT)
+- **samples_license**: License of the recordings and other samples in the package, if it differs from `license` (optional), such as `CC-BY-4.0`
 - **type**: Package type - `library` (reusable) or `work` (standalone composition)
 - **entry**: File that dependents load (optional; defaults to `<module name>.mmm` for a library and `main.mmm` for a work)
 - **mimium**: Versions of mimium that the package needs (optional)
 - **assets**: Large files that are published beside the package (optional, see [Publish a package](#publish-a-package))
+- **ai**: Use of generative AI (optional, see [Credit AI models](#credit-ai-models))
 - **dependencies**: Package dependencies
 - **plugin**: Native plugin (optional, see [Native plugins](#native-plugins))
 
@@ -41,8 +43,8 @@ Example generated `mmmpm.toml`:
 ```toml
 name = "my-synth"
 version = "0.1.0"
-author = "Your Name"
-author_email = "you@example.com"
+authors = ["Your Name"]
+contact_email = "you@example.com"
 license = "MIT"
 type = "library"
 
@@ -59,6 +61,19 @@ my-delay = "^1.0"
 1. Saved config in `~/.mmmpm/config`
 2. Git config (`user.name` and `user.email`)
 3. Interactive prompt (saved to config for future use)
+
+### Credit AI models
+Declare in `mmmpm.toml` which generative models you used:
+
+```toml
+[ai]
+code = ["Claude Opus 5.6"] # models that wrote code
+samples = []               # no model made samples
+```
+
+An empty list says that you used no model, and a missing field says nothing. The declaration is part of each signed release, so it cannot change after you publish. This only declares how you made the package. You can also name a model in `authors`, if you want to credit it as an author.
+
+A registry can have its own rules or recommendations about AI in its policy.
 
 ### Add a dependency
 Add a package in a local directory:
@@ -192,7 +207,7 @@ assets = ["samples", "cover.png"]
 mimium = ">=4.1"
 ```
 
-Both lines have to be above `[dependencies]`.
+Both lines have to be above the first table, such as `[ai]` or `[dependencies]`.
 
 `add`, `install`, `update` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add`, `install` and `update` skip this check. Only packages with [native plugins](#native-plugins) need it to be installed first.
 

@@ -205,9 +205,11 @@ fn release(name: &str, name_record: Digest, version: &str) -> Release {
         }],
         metadata: ReleaseMetadata {
             title: None,
-            author: "音楽家".to_string(),
+            authors: vec!["音楽家".to_string()],
             license: "MIT".to_string(),
+            samples_license: None,
             url: None,
+            ai: None,
         },
     }
 }

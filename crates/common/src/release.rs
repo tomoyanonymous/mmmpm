@@ -5,6 +5,7 @@ use crate::dsse::{Envelope, EnvelopeError, Payload};
 use crate::name::{module_name, validate_package_name, PackageNameError};
 use crate::name_record::NameHistory;
 use crate::path::{validate_package_paths, PackagePathError};
+use crate::types::AiUse;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -40,6 +41,8 @@ impl Release {
         if version_length > MAX_VERSION_LENGTH {
             return Err(ReleaseError::VersionTooLong(version_length));
         }
+        check_authors(&self.metadata.authors)?;
+        check_ai_use(self.metadata.ai.as_ref())?;
         check_dependencies(self)?;
         check_artifacts(&self.artifacts)?;
         package_archive(&self.artifacts)
@@ -102,10 +105,17 @@ pub enum ArtifactKind {
 pub struct ReleaseMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    pub author: String,
+    /// Names of the people and generative models that made the package. The order has no meaning.
+    pub authors: Vec<String>,
     pub license: String,
+    /// License of the samples, if it differs from `license`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples_license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Use of generative AI, if the authors declare it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiUse>,
 }
 
 /// Reason why a release is rejected
@@ -121,6 +131,12 @@ pub enum ReleaseError {
     OtherDigest { expected: Digest, found: Digest },
     #[error("The version has {0} characters, but at most {MAX_VERSION_LENGTH} are allowed")]
     VersionTooLong(usize),
+    #[error(
+        "'authors' needs at least one name. A name cannot be empty or contain control characters"
+    )]
+    AuthorNames,
+    #[error("The name of a model in '[ai]' cannot be empty or contain control characters")]
+    AiModelName,
     #[error("A dependency of the release has an invalid name")]
     DependencyName(#[from] PackageNameError),
     #[error("The release depends more than once on the mimium module '{0}'")]
@@ -223,6 +239,33 @@ impl VerifiedRelease {
     pub fn package(&self) -> &Artifact {
         &self.package
     }
+}
+
+/// Whether a text can be shown as the name of an author or a model
+fn is_credit_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains(char::is_control)
+}
+
+/// Check that a release has authors and that each of them has a name.
+fn check_authors(authors: &[String]) -> Result<(), ReleaseError> {
+    if authors.is_empty() || !authors.iter().all(|author| is_credit_name(author)) {
+        return Err(ReleaseError::AuthorNames);
+    }
+    Ok(())
+}
+
+/// Check that each declared model has a name.
+fn check_ai_use(ai: Option<&AiUse>) -> Result<(), ReleaseError> {
+    let all_named = ai
+        .into_iter()
+        .flat_map(|ai| [&ai.code, &ai.samples])
+        .flatten()
+        .flatten()
+        .all(|model| is_credit_name(model));
+    if !all_named {
+        return Err(ReleaseError::AiModelName);
+    }
+    Ok(())
 }
 
 fn check_dependencies(release: &Release) -> Result<(), ReleaseError> {
@@ -360,9 +403,11 @@ mod tests {
             ],
             metadata: ReleaseMetadata {
                 title: None,
-                author: "a".to_string(),
+                authors: vec!["a".to_string()],
                 license: "MIT".to_string(),
+                samples_license: None,
                 url: None,
+                ai: None,
             },
         }
     }
@@ -373,6 +418,41 @@ mod tests {
         history: &NameHistory,
     ) -> Result<VerifiedRelease, ReleaseError> {
         VerifiedRelease::verify(&Envelope::sign(release, &[&key(signer)]).unwrap(), history)
+    }
+
+    #[test]
+    fn models_need_names() {
+        let check = |code: &[&str], samples: &[&str]| {
+            let models = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
+            let mut release = release(Digest::of(b""));
+            release.metadata.ai = Some(AiUse {
+                code: models(code),
+                samples: models(samples),
+            });
+            release.check_content().map(|_| ())
+        };
+        assert!(check(&[], &[]).is_ok());
+        assert!(check(&["Some Model 1"], &["Some Model 2"]).is_ok());
+        assert!(matches!(check(&[""], &[]), Err(ReleaseError::AiModelName)));
+        assert!(matches!(
+            check(&[], &["a\u{1b}[2J"]),
+            Err(ReleaseError::AiModelName)
+        ));
+    }
+
+    #[test]
+    fn release_needs_named_authors() {
+        let check = |authors: &[&str]| {
+            let mut release = release(Digest::of(b""));
+            release.metadata.authors = authors.iter().map(|name| name.to_string()).collect();
+            release.check_content().map(|_| ())
+        };
+        assert!(check(&["Ann", "Some Model 1"]).is_ok());
+        assert!(matches!(check(&[]), Err(ReleaseError::AuthorNames)));
+        assert!(matches!(
+            check(&["Ann", " "]),
+            Err(ReleaseError::AuthorNames)
+        ));
     }
 
     #[test]

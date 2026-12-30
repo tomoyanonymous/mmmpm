@@ -210,8 +210,8 @@ pub fn handle_init(package_name: &str) -> Result<(), InitError> {
     // Create manifest with defaults
     let manifest = PackageManifest {
         name: package_name.to_string(),
-        author: author_name,
-        author_email: Some(author_email),
+        authors: vec![author_name],
+        contact_email: Some(author_email),
         ..Default::default()
     };
 

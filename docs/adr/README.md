@@ -11,6 +11,7 @@ This directory contains ADRs documenting architectural decisions for the project
 - [ADR-0008: Yanking and removal of releases](0008-yanking-and-removal.md)
 - [ADR-0009: Protection against abuse](0009-protection-against-abuse.md)
 - [ADR-0010: Policies of registries](0010-registry-policies.md)
+- [ADR-0011: Credits, licenses and artist profiles](0011-credits.md)
 
 ## Planned ADRs
 - ADR-0002: Label state chain model and verification strictness

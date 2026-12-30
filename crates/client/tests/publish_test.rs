@@ -6,6 +6,12 @@ mod common;
 
 use common::{mmmpm, package, set_version, stderr_of_failure, write};
 use std::fs;
+use std::path::PathBuf;
+
+fn append(path: PathBuf, text: &str) {
+    let current = fs::read_to_string(&path).unwrap();
+    write(path, &format!("{current}{text}"));
+}
 
 #[test]
 fn dry_run_lists_files_without_key_or_registry() {
@@ -18,13 +24,25 @@ fn dry_run_lists_files_without_key_or_registry() {
     let manifest = fs::read_to_string(synth.join("mmmpm.toml")).unwrap();
     write(
         synth.join("mmmpm.toml"),
-        &format!("assets = [\"kick.wav\"]\n{manifest}"),
+        &format!(
+            "assets = [\"kick.wav\"]\n{}",
+            manifest.replace("[\"a\"]", "[\"Bob\", \"Some Model 1\"]")
+        ),
+    );
+    append(
+        synth.join("mmmpm.toml"),
+        "\n[ai]\ncode = [\"Some Model 1\"]\n",
     );
     let envs = [("MMMPM_KEY_FILE", "missing")];
     let output = mmmpm(&synth, &["publish", "--dry-run"], &envs);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{text}");
     assert!(text.contains("  synth.mmm\n"), "{text}");
+    assert!(text.contains("Authors: Bob, Some Model 1\n"), "{text}");
+    assert!(
+        text.contains("Use of AI: code with Some Model 1; samples not declared\n"),
+        "{text}"
+    );
     assert!(text.contains("  kick.wav (5 bytes)\n"), "{text}");
     assert!(!text.contains("render.wav"), "{text}");
 }
@@ -55,6 +73,7 @@ fn incomplete_packages_are_refused() {
 
 #[cfg(unix)]
 mod with_registry {
+    use super::append;
     use super::common::registry::TestRegistry;
     use super::common::{package, set_version, stderr_of_failure, write};
     use mmmpm_common::api::Work;
@@ -62,6 +81,7 @@ mod with_registry {
     use mmmpm_common::dsse::Envelope;
     use mmmpm_common::name_record::NameHistory;
     use mmmpm_common::release::{ArtifactKind, VerifiedRelease};
+    use mmmpm_common::types::AiUse;
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Read;
@@ -90,7 +110,14 @@ mod with_registry {
         let manifest = fs::read_to_string(root.join("synth/mmmpm.toml")).unwrap();
         write(
             root.join("synth/mmmpm.toml"),
-            &format!("mimium = \">=4.1\"\nassets = [\"samples\"]\n{manifest}"),
+            &format!(
+                "mimium = \">=4.1\"\nsamples_license = \"CC-BY-4.0\"\nassets = [\"samples\"]\n{}",
+                manifest.replace("[\"a\"]", "[\"Some Model 1\", \"Bob\"]")
+            ),
+        );
+        append(
+            root.join("synth/mmmpm.toml"),
+            "\n[ai]\ncode = [\"Some Model 1\"]\nsamples = []\n",
         );
         write(root.join("synth/samples/雨.wav"), "rain");
         write(root.join("synth/samples/copy of 雨.wav"), "rain");
@@ -112,6 +139,19 @@ mod with_registry {
         assert_eq!(release.version.to_string(), "0.1.0");
         assert_eq!(release.dependencies[0].name, "my-reverb");
         assert_eq!(release.mimium_req, Some(">=4.1".parse().unwrap()));
+        assert_eq!(release.metadata.authors, ["Some Model 1", "Bob"]);
+        assert_eq!(release.metadata.license, "MIT");
+        assert_eq!(
+            release.metadata.samples_license.as_deref(),
+            Some("CC-BY-4.0")
+        );
+        assert_eq!(
+            release.metadata.ai,
+            Some(AiUse {
+                code: Some(vec!["Some Model 1".to_string()]),
+                samples: Some(vec![]),
+            })
+        );
 
         let archive = registry.get(&format!("blobs/{}", verified.package().digest));
         assert_eq!(Digest::of(&archive), verified.package().digest);
