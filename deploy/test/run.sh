@@ -120,7 +120,8 @@ cmp "$work/kick/kick.wav" "$(dirname "$(realpath "$work/song/mmmpm_packages/kick
 
 step "Notice files that are missing or damaged in the backup"
 rclone() { compose exec -T backup rclone "$@"; }
-file=$(rclone lsf -R --files-only backup:backup/registry/files | head -n 1)
+# "head" would close the pipe early, and make rclone fail.
+file=$(rclone lsf -R --files-only backup:backup/registry/files | sed -n 1p)
 compose exec -T backup sh -c "echo damaged | rclone rcat 'backup:backup/registry/files/$file'"
 expect_failure "are damaged" compose exec -T backup mmmpm-backup verify --content
 rclone deletefile "backup:backup/registry/files/$file"
