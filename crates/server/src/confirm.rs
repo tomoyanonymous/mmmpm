@@ -29,25 +29,25 @@ pub struct Turnstile {
     client: reqwest::Client,
 }
 
+/// Address of the page, which only the owner of the key can create
+#[derive(Debug, Clone, Deserialize)]
+pub struct Link {
+    pub key: PublicKey,
+    /// Signature under a `ConfirmationRequest`
+    #[serde(default)]
+    pub signature: String,
+}
+
 /// Fields of the page that the browser sends
 #[derive(Deserialize)]
 pub struct Confirmation {
-    pub key: PublicKey,
+    #[serde(flatten)]
+    pub link: Link,
     #[serde(rename = "cf-turnstile-response", default)]
     pub token: String,
-    /// Digest of the policy that the page linked
-    #[serde(default)]
-    pub policy: Option<Digest>,
     /// Checkbox, which browsers leave out if it is not set
     #[serde(default)]
     pub agree: Option<String>,
-}
-
-impl Confirmation {
-    /// Whether the author agreed to this text of the policy, and not to an earlier one
-    pub fn agrees_to(&self, policy: &Policy) -> bool {
-        self.agree.is_some() && self.policy == Some(policy.digest)
-    }
 }
 
 #[derive(Serialize)]
@@ -170,20 +170,20 @@ impl Policy {
     fn question(&self) -> String {
         format!(
             r#"<p>Read the <a href="policy" target="_blank" rel="noopener">policy of this registry</a> (version {version}).</p>
-<input type="hidden" name="policy" value="{digest}">
 <p><label><input type="checkbox" name="agree" value="yes" required> I agree to the policy</label></p>"#,
-            version = escape(&self.version),
-            digest = self.digest
+            version = escape(&self.version)
         )
     }
 }
 
 /// Page on which a person confirms a key and agrees to the policy, as far as that is missing
 pub fn question_page(
-    key: &PublicKey,
+    link: &Link,
     turnstile: Option<&Turnstile>,
     policy: Option<&Policy>,
 ) -> String {
+    let key = link.key;
+    let signature = escape(&link.signature);
     let policy = policy.map(Policy::question).unwrap_or_default();
     let widget = turnstile.map(Turnstile::widget).unwrap_or_default();
     page(
@@ -194,6 +194,7 @@ pub fn question_page(
 <p>Continue only if you started <code>mmmpm publish</code> yourself, and it shows the same key.</p>
 <form method="post" action="confirm">
 <input type="hidden" name="key" value="{key}">
+<input type="hidden" name="signature" value="{signature}">
 {policy}
 {widget}
 <button type="submit">Confirm this key</button>
@@ -211,11 +212,13 @@ pub fn success_page() -> String {
 }
 
 /// Page after the check failed
-pub fn failure_page(key: &PublicKey) -> String {
+pub fn failure_page(link: &Link) -> String {
     page(
         TITLE,
         &format!(
-            r#"<p>The check failed or took too long, or you did not agree to the current policy. <a href="confirm?key={key}">Try again</a></p>"#
+            r#"<p>The check failed or took too long, or you did not agree to the policy. <a href="confirm?key={}&amp;signature={}">Try again</a></p>"#,
+            link.key,
+            escape(&link.signature)
         ),
     )
 }

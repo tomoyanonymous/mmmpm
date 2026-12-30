@@ -55,7 +55,7 @@ fn incomplete_packages_are_refused() {
 
 #[cfg(unix)]
 mod with_registry {
-    use super::common::registry::{TestRegistry, POLICY};
+    use super::common::registry::TestRegistry;
     use super::common::{package, set_version, stderr_of_failure, write};
     use mmmpm_common::api::Work;
     use mmmpm_common::crypto::Digest;
@@ -194,14 +194,14 @@ mod with_registry {
         let page = format!("{}/confirm", registry.url);
         let start = error.find(&page).expect(&error);
         let url = error[start..].split([',', ' ']).next().unwrap();
-        let key = url.split_once("?key=").unwrap().1;
+        let query = url.split_once("?key=").unwrap().1;
+        let (key, signature) = query.split_once("&signature=").unwrap();
         assert_eq!(registry.status("works/synth"), 404);
 
-        let policy = Digest::of(POLICY.as_bytes()).to_string();
         let form = [
             ("key", key),
             ("cf-turnstile-response", "token"),
-            ("policy", &policy),
+            ("signature", signature),
             ("agree", "yes"),
         ];
         tokio::runtime::Runtime::new().unwrap().block_on(async {

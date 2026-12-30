@@ -142,8 +142,8 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let owner = check_ownership(&registry, &manifest).await?;
     check_dependencies(&registry, &draft.dependencies).await?;
     registry.limits().await?.check(&draft.artifacts)?;
-    wait_for_confirmation(&registry, owner.is_none()).await?;
     let key = author_signing_key()?;
+    wait_for_confirmation(&registry, &key, owner.is_none()).await?;
     let (name_record, claim) = match owner {
         Some(record) => (record, None),
         None => {
@@ -176,14 +176,18 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
 /// Wait until the author confirmed a key in the browser, if the registry needs that.
 ///
 /// Only a new name needs a confirmed key, but everyone has to agree to the policy.
-async fn wait_for_confirmation(registry: &Registry, new_name: bool) -> Result<(), PublishError> {
-    let key = author_public_key()?;
+async fn wait_for_confirmation(
+    registry: &Registry,
+    signing_key: &SigningKey,
+    new_name: bool,
+) -> Result<(), PublishError> {
+    let key = PublicKey::from(signing_key);
     let is_ready = |status: &KeyStatus| status.agreed && (status.confirmed || !new_name);
     let status = registry.key_status(&key).await?;
     if is_ready(&status) {
         return Ok(());
     }
-    let url = registry.confirmation_url(&key);
+    let url = registry.confirmation_url(signing_key, status.policy)?;
     if !prompt::can_ask() {
         return Err(PublishError::KeyNotConfirmed(url));
     }

@@ -13,9 +13,6 @@ use std::sync::mpsc;
 use std::thread;
 use tempfile::TempDir;
 
-/// Policy of a registry with confirmation
-pub const POLICY: &str = "Be nice";
-
 const LIMITS: Limits = Limits {
     package: 10_000,
     release: 20_000,
@@ -42,7 +39,7 @@ impl TestRegistry {
                     .unwrap()
                     .with_verify_url(format!("{url}/verify")),
             ),
-            policy: Some(Policy::new("1", POLICY)),
+            policy: Some(Policy::new("1", "Be nice")),
             ..Protection::default()
         })
     }

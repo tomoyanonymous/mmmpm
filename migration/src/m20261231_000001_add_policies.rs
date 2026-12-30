@@ -25,6 +25,7 @@ impl MigrationTrait for Migration {
                     .col(text(Agreements::Key))
                     .col(text(Agreements::Version))
                     .col(text(Agreements::Policy))
+                    .col(text(Agreements::Signature))
                     .col(timestamp_with_time_zone(Agreements::CreatedAt))
                     .primary_key(
                         Index::create()
@@ -67,5 +68,6 @@ enum Agreements {
     Key,
     Version,
     Policy,
+    Signature,
     CreatedAt,
 }

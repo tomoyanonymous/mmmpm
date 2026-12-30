@@ -12,6 +12,9 @@ pub struct Model {
     /// Digest of the text that the author saw
     #[sea_orm(column_type = "Text")]
     pub policy: String,
+    /// Signature of the author under a `ConfirmationRequest` with this text
+    #[sea_orm(column_type = "Text")]
+    pub signature: String,
     pub created_at: DateTimeWithTimeZone,
 }
 

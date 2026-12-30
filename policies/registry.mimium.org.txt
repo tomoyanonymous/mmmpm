@@ -38,7 +38,7 @@ The operator can remove versions and packages that violate this policy, and bloc
 WHAT THE REGISTRY STORES ABOUT YOU
 
 - Everything that you publish is public, including the author in mmmpm.toml and your public key.
-- The registry stores when your key was confirmed, and when you agreed to which version of this policy.
+- The registry stores when your key was confirmed, and when you agreed to which version of this policy, with a signature.
 - The page for the confirmation uses Cloudflare Turnstile, which receives your network address.
 
 

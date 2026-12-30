@@ -2,7 +2,9 @@
 //!
 //! See ADR-0009.
 
-use crate::confirm::{failure_page, question_page, success_page, Confirmation, Policy, Turnstile};
+use crate::confirm::{
+    failure_page, question_page, success_page, Confirmation, Link, Policy, Turnstile,
+};
 use crate::entity::{agreement, confirmed_key, pause, policy, release, release_file, work};
 use crate::error::RegistryError;
 use crate::registry::Registry;
@@ -11,6 +13,7 @@ use actix_web::dev::Payload;
 use actix_web::{web, FromRequest, HttpRequest};
 use chrono::Utc;
 use mmmpm_common::api::KeyStatus;
+use mmmpm_common::confirmation::ConfirmationRequest;
 use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::release::Artifact;
 use sea_orm::sea_query::OnConflict;
@@ -114,23 +117,33 @@ impl Registry {
     }
 
     /// Page on which a person confirms a key, or `None` if that is not necessary
-    pub async fn confirmation_page(
-        &self,
-        key: &PublicKey,
-    ) -> Result<Option<String>, RegistryError> {
-        let status = self.key_status(key).await?;
+    pub async fn confirmation_page(&self, link: &Link) -> Result<Option<String>, RegistryError> {
+        let status = self.key_status(&link.key).await?;
         if status.confirmed && status.agreed {
             return Ok(None);
         }
         check_not_paused(&self.db).await?;
-        Ok(Some(self.question(key, status)))
+        self.check_link(link)?;
+        Ok(Some(self.question(link, status)))
+    }
+
+    /// Check that the owner of the key created the address of the page. Otherwise, someone else
+    /// who knows the public key could agree to the policy.
+    fn check_link(&self, link: &Link) -> Result<(), RegistryError> {
+        ConfirmationRequest::new(
+            self.url.clone(),
+            link.key,
+            self.policy().map(|policy| policy.digest),
+        )
+        .verify(&link.signature)
+        .map_err(|_| RegistryError::ConfirmationLink)
     }
 
     /// Page with the questions that are missing for a key
-    fn question(&self, key: &PublicKey, status: KeyStatus) -> String {
+    fn question(&self, link: &Link, status: KeyStatus) -> String {
         let turnstile = self.protection.turnstile.as_ref();
         question_page(
-            key,
+            link,
             turnstile.filter(|_| !status.confirmed),
             self.policy().filter(|_| !status.agreed),
         )
@@ -144,11 +157,13 @@ impl Registry {
         request: &HttpRequest,
     ) -> Result<(bool, String), RegistryError> {
         check_not_paused(&self.db).await?;
-        let key = &confirmation.key;
+        let link = &confirmation.link;
+        self.check_link(link)?;
+        let key = &link.key;
         let status = self.key_status(key).await?;
         let policy = self.policy().filter(|_| !status.agreed);
-        let failure = || Ok((false, failure_page(key)));
-        if policy.is_some_and(|policy| !confirmation.agrees_to(policy)) {
+        let failure = || Ok((false, failure_page(link)));
+        if policy.is_some() && confirmation.agree.is_none() {
             return failure();
         }
         // Without Turnstile, the key is not stored as confirmed. It would stay so after the
@@ -169,12 +184,12 @@ impl Registry {
             self.confirm_key(key).await?;
         }
         if let Some(policy) = policy {
-            self.agree(key, policy).await?;
+            self.agree(link, policy).await?;
         }
         Ok((true, success_page()))
     }
 
-    async fn agree(&self, key: &PublicKey, policy: &Policy) -> Result<(), RegistryError> {
+    async fn agree(&self, link: &Link, policy: &Policy) -> Result<(), RegistryError> {
         let now = Utc::now();
         policy::Entity::insert(policy::ActiveModel {
             digest: Set(policy.digest.to_string()),
@@ -185,9 +200,10 @@ impl Registry {
         .exec_without_returning(&self.db)
         .await?;
         agreement::Entity::insert(agreement::ActiveModel {
-            key: Set(key.to_string()),
+            key: Set(link.key.to_string()),
             version: Set(policy.version.clone()),
             policy: Set(policy.digest.to_string()),
+            signature: Set(link.signature.clone()),
             created_at: Set(now.into()),
         })
         .on_conflict(OnConflict::new().do_nothing().to_owned())
@@ -207,7 +223,6 @@ impl Registry {
         } else {
             Err(RegistryError::PolicyNotAgreed {
                 key: key.to_string(),
-                registry: self.url.clone(),
             })
         }
     }
@@ -241,6 +256,7 @@ impl Registry {
         Ok(KeyStatus {
             confirmed: self.is_confirmed(&self.db, key).await?,
             agreed: self.has_agreed(&self.db, key).await?,
+            policy: self.policy().map(|policy| policy.digest),
         })
     }
 
@@ -266,7 +282,6 @@ impl Registry {
         if !self.is_confirmed(db, key).await? {
             return Err(RegistryError::KeyNotConfirmed {
                 key: key.to_string(),
-                registry: self.url.clone(),
             });
         }
         self.check_agreed(db, key).await?;

@@ -8,6 +8,7 @@ use actix_web::{test, web, App};
 use ed25519_dalek::SigningKey;
 use migration::{Migrator, MigratorTrait};
 use mmmpm_common::api::{ApiError, KeyStatus, Published, Work};
+use mmmpm_common::confirmation::ConfirmationRequest;
 use mmmpm_common::crypto::{Digest, PublicKey};
 use mmmpm_common::dsse::{Envelope, Payload};
 use mmmpm_common::name_record::{NameHistory, NameRecord, NameRecordVersion};
@@ -17,7 +18,7 @@ use mmmpm_common::release::{
 };
 use mmmpm_common::yank::{Yank, YankVersion};
 use mmmpm_server::{configure, Limits, Policy, Protection, Registry, Storage, Turnstile};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbConn};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, DbConn, Statement};
 use serde::de::DeserializeOwned;
 
 const REGISTRY: &str = "https://registry.example.com";
@@ -969,6 +970,28 @@ async fn migration_finds_the_files_of_earlier_releases() {
     server.remove().await;
 }
 
+/// Fields that `mmmpm publish` puts into the address of the page for a confirmation
+fn link(seed: u8, policy: Option<&str>) -> [(&'static str, String); 2] {
+    let key = key(seed);
+    let public = PublicKey::from(&key);
+    let policy = policy.map(|text| Digest::of(text.as_bytes()));
+    let signature = ConfirmationRequest::new(REGISTRY, public, policy)
+        .sign(&key)
+        .unwrap();
+    [("key", public.to_string()), ("signature", signature)]
+}
+
+fn confirmation(
+    link: [(&'static str, String); 2],
+    others: &[(&'static str, &str)],
+) -> test::TestRequest {
+    let others = others
+        .iter()
+        .map(|(name, value)| (*name, value.to_string()));
+    let form: Vec<_> = link.into_iter().chain(others).collect();
+    test::TestRequest::post().uri("/confirm").set_form(form)
+}
+
 /// Answers like Turnstile: only the token `person` is right, and only for the expected action.
 async fn check_token(question: web::Json<serde_json::Value>) -> web::Json<serde_json::Value> {
     if question["secret"] != "secret" {
@@ -1005,24 +1028,20 @@ async fn new_key_is_confirmed_by_a_person_once() {
     let server = TestRegistry::new("confirm").await;
 
     // Without Turnstile, the page works, but keys do not stay confirmed.
-    let form = [("key", PublicKey::from(&key(1)).to_string())];
-    let request = test::TestRequest::post().uri("/confirm").set_form(form);
+    let request = confirmation(link(1, None), &[]);
     assert_eq!(server.request(request).await.0, StatusCode::OK);
     let server = server.protected(Protection {
         turnstile: Some(wrong),
         ..Protection::default()
     });
-    let form = [
-        ("key", PublicKey::from(&key(1)).to_string()),
-        ("cf-turnstile-response", "person".to_string()),
-    ];
-    let request = test::TestRequest::post().uri("/confirm").set_form(form);
+    let token = [("cf-turnstile-response", "person")];
+    let request = confirmation(link(1, None), &token);
     let (status, page) = server.request(request).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(page.starts_with(b"<!DOCTYPE html>"));
 
     let server = server.protected(Protection {
-        turnstile: Some(turnstile),
+        turnstile: Some(turnstile.clone()),
         ..Protection::default()
     });
 
@@ -1035,7 +1054,10 @@ async fn new_key_is_confirmed_by_a_person_once() {
     let status = format!("/v1/keys/{key}");
     let confirmed = || async { server.get::<KeyStatus>(&status).await.confirmed };
     assert!(!confirmed().await);
-    let page = test::TestRequest::get().uri(&format!("/confirm?key={key}"));
+    let page = test::TestRequest::get().uri(&format!(
+        "/confirm?key={key}&signature={}",
+        link(1, None)[1].1
+    ));
     let (code, page) = server.request(page).await;
     let page = String::from_utf8(page.to_vec()).unwrap();
     assert_eq!(code, StatusCode::OK);
@@ -1049,13 +1071,11 @@ async fn new_key_is_confirmed_by_a_person_once() {
     assert_eq!(code, StatusCode::BAD_REQUEST);
     assert!(!String::from_utf8_lossy(&answer).contains("<script>"));
 
-    let answer = |token: &str| {
-        let form = [
-            ("key", key.to_string()),
-            ("cf-turnstile-response", token.to_string()),
-        ];
-        test::TestRequest::post().uri("/confirm").set_form(form)
-    };
+    let answer = |token: &str| confirmation(link(1, None), &[("cf-turnstile-response", token)]);
+    // Only the owner of the key can create the address.
+    let foreign = [link(1, None)[0].clone(), link(2, None)[1].clone()];
+    let request = confirmation(foreign, &token);
+    assert_eq!(server.request(request).await.0, StatusCode::FORBIDDEN);
     for token in ["", "bot", "other-page"] {
         assert_eq!(
             server.request(answer(token)).await.0,
@@ -1069,6 +1089,27 @@ async fn new_key_is_confirmed_by_a_person_once() {
     }
     assert!(confirmed().await);
     let owner = server.publish(RECORD, &claim).await;
+
+    // With a policy, a failed check does not store the agreement either.
+    let server = server.protected(Protection {
+        turnstile: Some(turnstile.clone()),
+        policy: Some(Policy::new("1", "Rules")),
+        ..Protection::default()
+    });
+    let agree = |token| {
+        let fields = [("agree", "yes"), ("cf-turnstile-response", token)];
+        confirmation(link(3, Some("Rules")), &fields)
+    };
+    let third = format!("/v1/keys/{}", PublicKey::from(&self::key(3)));
+    for (token, expected) in [("bot", false), ("person", true)] {
+        server.request(agree(token)).await;
+        let status: KeyStatus = server.get(&third).await;
+        assert_eq!((status.confirmed, status.agreed), (expected, expected));
+    }
+    let server = server.protected(Protection {
+        turnstile: Some(turnstile.clone()),
+        ..Protection::default()
+    });
 
     // The owner can use another key without a check, but that key cannot register names.
     server
@@ -1267,7 +1308,7 @@ async fn changes_of_keys_are_limited() {
 #[actix_web::test]
 #[ignore = "needs PostgreSQL"]
 async fn strangers_do_not_wait_for_the_lock() {
-    use sea_orm::{ConnectionTrait, TransactionTrait};
+    use sea_orm::TransactionTrait;
     let server = TestRegistry::new("strangers").await;
     let owner = server
         .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
@@ -1313,23 +1354,35 @@ async fn authors_agree_to_the_policy() {
     let claim = sign(&record("my-synth", 1, None), &[1]);
     assert_eq!(server.refuse(RECORD, &claim).await, refused);
     let agree = async |server: &TestRegistry, seed: u8, policy: &str, checked: bool| {
-        let form = [
-            ("key", PublicKey::from(&key(seed)).to_string()),
-            ("policy", Digest::of(policy.as_bytes()).to_string()),
-            ("agree", "yes".to_string()),
-        ];
-        let form = &form[..if checked { 3 } else { 2 }];
-        let request = test::TestRequest::post().uri("/confirm").set_form(form);
+        let fields = [("agree", "yes")];
+        let fields = &fields[..usize::from(checked)];
+        let request = confirmation(link(seed, Some(policy)), fields);
         server.request(request).await.0
     };
-    // The checkbox is necessary, and the page has to show the current text.
-    assert_eq!(agree(&server, 1, text, false).await, StatusCode::FORBIDDEN);
-    assert_eq!(
-        agree(&server, 1, "Old text", true).await,
-        StatusCode::FORBIDDEN
-    );
+    // The checkbox is necessary, and the signature has to be for the current text.
+    let forbidden = StatusCode::FORBIDDEN;
+    assert_eq!(agree(&server, 1, text, false).await, forbidden);
+    assert_eq!(agree(&server, 1, "Old text", true).await, forbidden);
+    let foreign = [link(1, None)[0].clone(), link(2, Some(text))[1].clone()];
+    let request = confirmation(foreign, &[("agree", "yes")]);
+    assert_eq!(server.request(request).await.0, forbidden);
     assert_eq!(server.refuse(RECORD, &claim).await, refused);
     assert_eq!(agree(&server, 1, text, true).await, StatusCode::OK);
+    // The registry can show later who agreed to which text.
+    let stored = server
+        .db
+        .query_one(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT version, text, signature FROM agreements \
+             JOIN policies ON policies.digest = agreements.policy",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let column = |name: &str| stored.try_get::<String>("", name).unwrap();
+    assert_eq!(column("version"), "1");
+    assert_eq!(column("text"), text);
+    assert_eq!(column("signature"), link(1, Some(text))[1].1);
     let owner = server.publish(RECORD, &claim).await;
     let digest = server
         .publish(RELEASE, &sign(&release("my-synth", owner, "1.0.0"), &[1]))

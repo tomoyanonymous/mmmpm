@@ -15,8 +15,9 @@ mmmpm has no accounts, and should not depend on GitHub or another service for th
 
 Before a key registers its first name, its owner opens a page of the registry in the browser and passes [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/). `mmmpm publish` shows the address and waits. The registry stores only the public key and the time.
 
-- Only registering a name needs a confirmed key. Later releases, yanks, and other keys that the owner adds to a name do not. The same page asks for the agreement to the [policy of the registry](0010-registry-policies.md).
-- The operator can confirm a key without the page: `mmmpm-server confirm-key`.
+- Only registering a name needs a confirmed key. Later releases, yanks, and other keys that the owner adds to a name do not. The same page asks for the agreement to the [policy of the registry](0010-registry-policies.md), which every key needs.
+- The operator can confirm a key without the page: `mmmpm-server confirm-key`. The author still has to agree to a policy.
+- `mmmpm publish` signs the address of the page, so that nobody can confirm the key of someone else.
 - Without the settings for Turnstile, the registry does not need confirmations. This is for private registries and development.
 
 This stops simple programs. It does not show who a person is, or that a package is harmless; for these cases, there is the [removal by the operator](0008-yanking-and-removal.md).

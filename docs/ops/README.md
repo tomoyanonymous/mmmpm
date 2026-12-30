@@ -17,7 +17,7 @@ mmmpm-server reset-owner request.json
 # Accept no new names and releases in the whole registry, for example during an attack
 mmmpm-server pause --reason "We are cleaning up spam"
 mmmpm-server resume
-# Let a key register names without the check in the browser
+# Let a key register names without the check in the browser. The author still has to agree to a policy
 mmmpm-server confirm-key ed25519:...
 ```
 
