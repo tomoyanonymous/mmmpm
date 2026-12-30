@@ -117,7 +117,7 @@ mod with_registry {
                     options
                         .set_schema_search_path(schema.clone())
                         .max_connections(4);
-                    let db = Database::connect(options).await.unwrap();
+                    let db = Database::connect(options.clone()).await.unwrap();
                     db.execute_unprepared(&format!("CREATE SCHEMA {schema}"))
                         .await
                         .unwrap();
@@ -136,7 +136,11 @@ mod with_registry {
                     .run();
                     sender.send(server.handle()).unwrap();
                     server.await.unwrap();
-                    db.execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
+                    // Connections that the worker of the server opened belong to its runtime,
+                    // which has ended. Waiting for an answer on one of them can take forever.
+                    let cleanup = Database::connect(options).await.unwrap();
+                    cleanup
+                        .execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
                         .await
                         .unwrap();
                 });
