@@ -41,7 +41,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - name: Build the client
-        run: cargo build -p mmmpm-client --locked
+        run: cargo build -p mmmpm --locked
       - name: Build the images
         run: |
           docker build -f deploy/Dockerfile -t "$SERVER:latest" .

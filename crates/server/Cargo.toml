@@ -29,3 +29,7 @@ url = "2"
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 ed25519-dalek = { workspace = true }
+
+# Releases only contain the mmmpm command.
+[package.metadata.dist]
+dist = false

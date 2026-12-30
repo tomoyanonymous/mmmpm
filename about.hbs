@@ -1,0 +1,28 @@
+THIRD-PARTY LICENSES
+
+The mmmpm binary in this archive contains the third-party software listed below, grouped by
+license text.
+
+The source code of each crate, including those under the Mozilla Public License 2.0, is available
+at its crates.io page. Some crates ship no copyright notice, in which case the license text has a
+placeholder such as "<copyright holders>": see the authors in the list above the text.
+
+The notices of the Rust standard library are in COPYRIGHT-rust-library.html.
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+{{#if crate.source}}
+  - {{{crate.name}}} {{{crate.version}}} (https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}})
+{{#each crate.authors}}
+      {{{this}}}
+{{/each}}
+{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}

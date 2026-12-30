@@ -2,17 +2,15 @@
 
 use crate::install::{install_project, InstallError};
 use crate::mimium::{Mimium, MimiumError};
+use crate::mimium_install::{extended_library_path, MIMIUM_LIB_PATH_ENV};
 use crate::plugin::{local_plugin, plugin_directory, require_permission, PluginError, UsedPlugin};
 use crate::project::{find_project_root, read_manifest, ProjectError, PACKAGES_DIR};
 use mmmpm_common::PackageManifest;
-use std::env::{self, JoinPathsError};
+use std::env::JoinPathsError;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use thiserror::Error;
-
-/// Environment variable that mimium reads for additional library directories
-const MIMIUM_LIB_PATH_ENV: &str = "MIMIUM_LIB_PATH";
 
 /// Failure to start playing a project
 #[derive(Debug, Error)]
@@ -70,7 +68,8 @@ pub async fn handle_play(
             plugin_directory(&plugins)?.into(),
         ]
     };
-    let library_path = library_path(&project_root)?;
+    let library_path =
+        extended_library_path(Some(&project_root.join(PACKAGES_DIR)), mimium.library())?;
     Ok(mimium.run(|command| {
         command
             .args(plugin_args)
@@ -98,12 +97,4 @@ fn own_plugin(
         file,
         can_change: true,
     }))
-}
-
-/// `mmmpm_packages/` followed by the directories the user already configured.
-fn library_path(project_root: &Path) -> Result<OsString, JoinPathsError> {
-    let configured = env::var_os(MIMIUM_LIB_PATH_ENV).unwrap_or_default();
-    let directories = std::iter::once(project_root.join(PACKAGES_DIR))
-        .chain(env::split_paths(&configured).filter(|path| !path.as_os_str().is_empty()));
-    env::join_paths(directories)
 }

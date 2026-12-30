@@ -249,11 +249,14 @@ Commands:
 - `mmmpm install [--registry <url>]` (dependencies of the current project)
 - `mmmpm update [<package-name>...]` (newer versions within the requirements, and moved git tags)
 - `mmmpm play [file] [-- <mimium-cli options>]`
+- `mmmpm mimium install [<version>]` (newest version without an argument)
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm yank <package-name> <version> [--undo] [--registry <url>]`
 - `mmmpm key new | show | remember | forget`
 - `mmmpm key request-reset <package-name> [--registry <url>]`
 - `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question
+
+Planned:
 - `mmmpm verify <release-digest | label-release-digest | label-state-digest>`
 - `mmmpm label add <label-pubkey> [--registry <url>]` (trust/pin)
 - `mmmpm label list`

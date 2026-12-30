@@ -19,4 +19,4 @@ echo "PostgreSQL: postgres://mmmpm:mmmpm_dev_password@localhost:5432/mmmpm_regis
 echo "S3: http://localhost:9000, bucket files (mmmpm / mmmpm_dev_password)"
 echo ""
 echo "To run the server: cargo run -p mmmpm-server"
-echo "To run the client: cargo run -p mmmpm-client -- <args>"
+echo "To run the client: cargo run -p mmmpm -- <args>"

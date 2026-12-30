@@ -1,6 +1,7 @@
 # Operations Documentation
 
-[Run a registry](deployment.md) describes the installation, backups, monitoring and updates.
+- [Run a registry](deployment.md) describes the installation, backups, monitoring and updates.
+- [Release of the mmmpm command](release.md) describes how to publish `mmmpm` and its installers.
 
 ## Commands for the operator
 

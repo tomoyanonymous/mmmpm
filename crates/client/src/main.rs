@@ -8,12 +8,16 @@ use mmmpm_client::install::{handle_install, InstallError};
 use mmmpm_client::key::{
     handle_key_forget, handle_key_new, handle_key_remember, handle_key_show, KeyError,
 };
+use mmmpm_client::mimium_install::{
+    handle_mimium_install, is_mimium_proxy, run_mimium_proxy, MimiumInstallError,
+};
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_client::publish::{handle_publish, PublishError};
 use mmmpm_client::update::{handle_update, UpdateError};
 use mmmpm_client::yank::{handle_request_reset, handle_yank, YankError};
 use mmmpm_common::{GitDependency, GitReferenceError};
 use semver::Version;
+use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,6 +39,8 @@ enum CommandError {
     #[error(transparent)]
     Play(#[from] PlayError),
     #[error(transparent)]
+    MimiumInstall(#[from] MimiumInstallError),
+    #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
     Publish(#[from] PublishError),
@@ -43,7 +49,7 @@ enum CommandError {
 }
 
 #[derive(Parser)]
-#[command(name = "mmmpm")]
+#[command(name = "mmmpm", version)]
 #[command(about = "Music Package Manager for mimium", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -120,6 +126,11 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Manage the installation of mimium
+    Mimium {
+        #[command(subcommand)]
+        command: MimiumCommands,
+    },
     /// Withdraw a published version, so that no project newly selects it
     Yank {
         /// Package name
@@ -138,15 +149,14 @@ enum Commands {
         #[command(subcommand)]
         command: KeyCommands,
     },
-    /// Verify a release, label release, or label state
-    Verify {
-        /// Digest to verify
-        digest: String,
-    },
-    /// Label management commands
-    Label {
-        #[command(subcommand)]
-        command: LabelCommands,
+}
+
+#[derive(Subcommand)]
+enum MimiumCommands {
+    /// Install a release of mimium, and use it for mimium-cli and for playing projects
+    Install {
+        /// Version of mimium, instead of the newest one
+        version: Option<Version>,
     },
 }
 
@@ -174,41 +184,18 @@ enum KeyCommands {
     },
 }
 
-#[derive(Subcommand)]
-enum LabelCommands {
-    /// Add a label to trust store
-    Add {
-        /// Label public key
-        label_pubkey: String,
-        /// Registry URL
-        #[arg(short, long)]
-        registry: Option<String>,
-    },
-    /// List trusted labels
-    List,
-    /// Fetch label information
-    Fetch {
-        /// Label public key
-        label_pubkey: String,
-        /// Specific state digest
-        #[arg(short, long)]
-        at: Option<String>,
-    },
-    /// Install from a label
-    Install {
-        /// Label public key
-        label_pubkey: String,
-        /// Specific release digest
-        #[arg(short, long)]
-        release: Option<String>,
-        /// Use latest release
-        #[arg(short, long)]
-        latest: bool,
-    },
+fn main() -> ExitCode {
+    if is_mimium_proxy(env::args_os().next()) {
+        return run_mimium_proxy(env::args_os().skip(1)).unwrap_or_else(|error| {
+            eprintln!("Error: {}", error_chain(&error));
+            ExitCode::FAILURE
+        });
+    }
+    run_command()
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_command() -> ExitCode {
     run(Cli::parse().command).await.unwrap_or_else(|error| {
         eprintln!("Error: {}", error_chain(&error));
         ExitCode::FAILURE
@@ -269,6 +256,9 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
         Commands::Publish { registry, dry_run } => {
             handle_publish(registry.as_deref(), dry_run).await?
         }
+        Commands::Mimium { command } => match command {
+            MimiumCommands::Install { version } => handle_mimium_install(version).await?,
+        },
         Commands::Yank {
             package_name,
             version,
@@ -284,42 +274,6 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
                 package_name,
                 registry,
             } => handle_request_reset(&package_name, registry.as_deref()).await?,
-        },
-        Commands::Verify { digest } => {
-            println!("Verifying digest: {}", digest);
-        }
-        Commands::Label { command } => match command {
-            LabelCommands::Add {
-                label_pubkey,
-                registry,
-            } => {
-                println!("Adding label: {}", label_pubkey);
-                if let Some(reg) = registry {
-                    println!("  Registry: {}", reg);
-                }
-            }
-            LabelCommands::List => {
-                println!("Listing trusted labels");
-            }
-            LabelCommands::Fetch { label_pubkey, at } => {
-                println!("Fetching label: {}", label_pubkey);
-                if let Some(state) = at {
-                    println!("  At state: {}", state);
-                }
-            }
-            LabelCommands::Install {
-                label_pubkey,
-                release,
-                latest,
-            } => {
-                println!("Installing from label: {}", label_pubkey);
-                if let Some(rel) = release {
-                    println!("  Release: {}", rel);
-                }
-                if latest {
-                    println!("  Using latest release");
-                }
-            }
         },
     }
     Ok(ExitCode::SUCCESS)

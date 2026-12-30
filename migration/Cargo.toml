@@ -10,3 +10,6 @@ publish = false
 [dependencies]
 sea-orm-migration = { workspace = true }
 tokio = { workspace = true }
+
+[package.metadata.dist]
+dist = false

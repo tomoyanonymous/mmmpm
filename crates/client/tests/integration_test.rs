@@ -320,3 +320,26 @@ fn test_init_asks_for_author_once() {
     );
     assert_eq!(init(""), first);
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn missing_certificates_are_explained() {
+    let home = TempDir::new().unwrap();
+    let project = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        mmmpm_with_author()
+            .args(args)
+            .current_dir(project.path())
+            .env("HOME", home.path())
+            .env("MMMPM_REGISTRY", "https://registry.invalid")
+            .env("SSL_CERT_FILE", "/nonexistent")
+            .env("SSL_CERT_DIR", "/nonexistent")
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "my-song"]).status.success());
+    let output = run(&["add", "my-synth"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("ca-certificates"), "{message}");
+}

@@ -1,0 +1,47 @@
+# Configuration of dist (https://axodotdev.github.io/cargo-dist), which builds the releases of the
+# mmmpm command. After a change, run `dist generate` to update .github/workflows/release.yml.
+# See docs/ops/release.md.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "powershell"]
+# The systems for which mimium has releases. mmmpm selects native plugins by its own target, so a
+# musl build could not use the plugins for Linux.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+# Zip opens without other programs on Windows, and tar.gz on the others.
+windows-archive = ".zip"
+unix-archive = ".tar.gz"
+# Beside the versions of mimium, and where the editor extension finds the programs without PATH.
+install-path = "~/.mimium/bin"
+install-updater = false
+# Releases are started on the "Actions" page. A pull request only checks the configuration.
+dispatch-releases = true
+pr-run-mode = "plan"
+# Installs the finished files on every system before they are published.
+global-artifacts-jobs = ["./check-installers"]
+# Writes the files in third-party-licenses/, which are part of every archive.
+github-build-setup = "../release-setup.yml"
+include = [
+    "third-party-licenses/THIRD_PARTY_LICENSES.txt",
+    "third-party-licenses/COPYRIGHT-rust-library.html",
+]
+
+# Under the name mimium-cli, mmmpm runs the version of mimium that it installed.
+[dist.bin-aliases]
+mmmpm = ["mimium-cli"]
+
+# The installers for users, which install mmmpm with the installer of dist, and then mimium.
+[[dist.extra-artifacts]]
+artifacts = ["installer/install.sh", "installer/install.ps1"]
+build = ["true"]
+
+[dist.github-custom-runners]
+# An old version of Linux, because the program does not work with an older glibc.
+x86_64-unknown-linux-gnu = "ubuntu-22.04"
