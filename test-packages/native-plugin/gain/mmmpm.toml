@@ -1,0 +1,11 @@
+name = "example-gain"
+version = "0.1.0"
+author = "mmmpm contributors"
+license = "MIT"
+type = "library"
+entry = "example_gain.mmm"
+
+# The libraries are in plugins/<target triple>, where Git ignores them.
+[plugin]
+name = "example_gain"
+abi = "1"

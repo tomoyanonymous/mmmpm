@@ -1,0 +1,4 @@
+// Wraps the function of the plugin, so that its name stays an internal detail.
+pub fn amplify(input, gain){
+    __example_gain_amplify(input, gain)
+}

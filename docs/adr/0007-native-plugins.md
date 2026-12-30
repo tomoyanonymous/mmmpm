@@ -1,6 +1,6 @@
 # ADR-0007: Packages with native plugins
 
-- Status: Accepted. Implemented, except for the template of a workflow.
+- Status: Accepted. Implemented.
 - Date: 2026-12-28
 
 ## Context
@@ -71,7 +71,7 @@ By default, authors sign and publish on their own computer:
 
 The key therefore does not have to be in CI. Publishing directly from CI can follow later, and needs a decision on how a CI service gets a key.
 
-As one option, mmmpm provides a template of a workflow for GitHub Actions, which builds the plugin on Linux, macOS and Windows and [stores the files](https://docs.github.com/en/actions/tutorials/store-and-share-data) for step 2. Authors then need neither these systems nor a cross-compiler. Its [runners are free for public repositories](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+As one option, mmmpm provides a [template of a workflow for GitHub Actions](../../.github/workflows/build-plugin.yml), which builds the plugin on Linux, macOS and Windows and [stores the files](https://docs.github.com/en/actions/tutorials/store-and-share-data) for step 2. Authors then need neither these systems nor a cross-compiler. Its [runners are free for public repositories](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 Packages without native plugins need no build, only `mmmpm publish`.
 
