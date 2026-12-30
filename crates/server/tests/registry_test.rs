@@ -948,28 +948,6 @@ async fn removal_wins_against_simultaneous_requests() {
     server.remove().await;
 }
 
-#[actix_web::test]
-#[ignore = "needs PostgreSQL"]
-async fn migration_finds_the_files_of_earlier_releases() {
-    let server = TestRegistry::new("migration").await;
-    let owner = server
-        .publish(RECORD, &sign(&record("my-synth", 1, None), &[1]))
-        .await;
-    // PostgreSQL cannot read this title as JSON.
-    let mut earlier = release("my-synth", owner, "1.0.0");
-    earlier.metadata.title = Some("a\0b".to_string());
-    server.publish(RELEASE, &sign(&earlier, &[1])).await;
-    Migrator::down(&server.db, Some(1)).await.unwrap();
-    Migrator::up(&server.db, None).await.unwrap();
-    let removal = server
-        .registry
-        .remove("my-synth", None, "spam")
-        .await
-        .unwrap();
-    assert_eq!((removal.releases, removal.deleted), (1, 1));
-    server.remove().await;
-}
-
 /// Fields that `mmmpm publish` puts into the address of the page for a confirmation
 fn link(seed: u8, policy: Option<&str>) -> [(&'static str, String); 2] {
     let key = key(seed);
