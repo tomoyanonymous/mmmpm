@@ -145,6 +145,16 @@ Packages from a registry get the newest versions that the requirements in `mmmpm
 
 If you name a package, the others keep their versions, unless the new version needs another one of them. If such a combination is not found, the package keeps an older version, and updating all packages can help. mmmpm prints what changed.
 
+### Withdraw a version
+```bash
+mmmpm yank my-synth 1.0.0           # no project newly selects this version
+mmmpm yank my-synth 1.0.0 --undo    # allow it again
+```
+
+Use this for a version with a serious bug, after publishing a corrected one. Nothing is deleted, so projects that have the version in `mmmpm.lock` can still install it. If a published file must not be available any more, ask the operator of the registry to remove it.
+
+If you lost your key, create a new one with `mmmpm key new`, and send the output of `mmmpm key request-reset my-synth` to the operator of the registry. The operator decides whether you get the name.
+
 ### Play a project
 ```bash
 mmmpm play                    # play the entry file
@@ -202,7 +212,8 @@ mmmpm publish --dry-run    # only list the files
 mmmpm publish              # sign and publish
 ```
 
-- The first version registers the name of the package for your key. This and every published version are permanent.
+- The first version registers the name of the package for your key. This and every published version are permanent, but you can [withdraw a version](#withdraw-a-version).
+- A registry can ask you to confirm a new key once in your browser, to keep out automatic registrations. `mmmpm publish` shows the address and waits. Without a terminal, it stops: open the address, and publish again.
 - Hidden files and files that git ignores are not published.
 - A published package can only depend on packages in the same registry.
 
@@ -265,6 +276,10 @@ gh run download <run id> --dir plugins
 mmmpm publish --dry-run
 mmmpm publish
 ```
+
+## License
+
+[Mozilla Public License 2.0](LICENSE). This does not affect the packages that you publish.
 
 ## Contributing
 

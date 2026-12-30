@@ -48,5 +48,6 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2"
 [target.'cfg(unix)'.dev-dependencies]
 mmmpm-server = { path = "../server" }
 migration = { path = "../../migration" }
+reqwest = { version = "0.13", features = ["form"] }
 actix-web = "4.5"
 sea-orm = { version = "1.1.0", features = ["sqlx-postgres", "runtime-tokio-rustls"] }

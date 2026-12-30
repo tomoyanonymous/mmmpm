@@ -21,3 +21,4 @@ pub mod registry;
 pub mod resolve;
 pub mod solve;
 pub mod update;
+pub mod yank;

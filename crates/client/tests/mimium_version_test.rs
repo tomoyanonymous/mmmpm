@@ -31,7 +31,11 @@ fn requirement_of_project_and_local_packages_is_checked() {
     let error = stderr_of_failure(install(workspace));
     assert!(error.contains("not found. Install mimium"), "{error}");
     let empty = workspace.to_str().unwrap();
-    let output = mmmpm(&workspace.join("app"), &["install"], &[("PATH", empty)]);
+    let output = mmmpm(
+        &workspace.join("app"),
+        &["install"],
+        &[("PATH", empty), ("HOME", empty)],
+    );
     assert!(output.status.success(), "{output:?}");
     fs::remove_file(workspace.join("app/mmmpm.lock")).unwrap();
 

@@ -5,6 +5,7 @@ use crate::error::{FileError, FileOperation};
 use crate::key::{author_public_key, author_signing_key, KeyError};
 use crate::plugin::{built_plugins, check_plugin, known_targets, BuiltPlugin, PluginError};
 use crate::project::{find_project_root, read_manifest, ProjectError, MANIFEST_FILE};
+use crate::prompt;
 use crate::registry::{Registry, RegistryError, Upload};
 use chrono::{SecondsFormat, Utc};
 use ed25519_dalek::SigningKey;
@@ -23,7 +24,12 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use thiserror::Error;
+
+/// Time in which the author can confirm a key
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const CONFIRMATION_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Failure to publish a package
 #[derive(Debug, Error)]
@@ -66,6 +72,8 @@ pub enum PublishError {
     TooManyFiles(usize),
     #[error("{MANIFEST_FILE} is not among the published files. It must not be ignored by git, or an asset")]
     ManifestMissing,
+    #[error("Your key is new in this registry. Confirm it once in your browser at {0}, and publish again")]
+    KeyNotConfirmed(String),
     #[error("Failed to sign the package")]
     Sign(#[from] EnvelopeError),
 }
@@ -134,6 +142,9 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
     let owner = check_ownership(&registry, &manifest).await?;
     check_dependencies(&registry, &draft.dependencies).await?;
     registry.limits().await?.check(&draft.artifacts)?;
+    if owner.is_none() {
+        wait_for_confirmation(&registry).await?;
+    }
     let key = author_signing_key()?;
     let (name_record, claim) = match owner {
         Some(record) => (record, None),
@@ -162,6 +173,31 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         published.digest
     );
     Ok(())
+}
+
+/// Wait until the author confirmed a new key in the browser, if the registry needs that.
+async fn wait_for_confirmation(registry: &Registry) -> Result<(), PublishError> {
+    let key = author_public_key()?;
+    if registry.key_is_confirmed(&key).await? {
+        return Ok(());
+    }
+    let url = registry.confirmation_url(&key);
+    if !prompt::can_ask() {
+        return Err(PublishError::KeyNotConfirmed(url));
+    }
+    println!("Your key is new in this registry. Confirm it once in your browser:");
+    println!("  {url}");
+    println!("Waiting for the confirmation...");
+    let end = Instant::now() + CONFIRMATION_TIMEOUT;
+    while Instant::now() < end {
+        tokio::time::sleep(CONFIRMATION_INTERVAL).await;
+        // A short failure must not end the wait while the author is in the browser.
+        if registry.key_is_confirmed(&key).await.unwrap_or(false) {
+            println!("Your key is confirmed");
+            return Ok(());
+        }
+    }
+    Err(PublishError::KeyNotConfirmed(url))
 }
 
 /// Check that the registry accepts the size of a signed release.
@@ -410,6 +446,6 @@ fn print_plugins(abi: Option<&str>, built: &[BuiltPlugin], artifacts: &[Artifact
     }
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }

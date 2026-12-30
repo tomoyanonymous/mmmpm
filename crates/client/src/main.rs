@@ -14,6 +14,7 @@ use mmmpm_client::mimium_install::{
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_client::publish::{handle_publish, PublishError};
 use mmmpm_client::update::{handle_update, UpdateError};
+use mmmpm_client::yank::{handle_request_reset, handle_yank, YankError};
 use mmmpm_common::{GitDependency, GitReferenceError};
 use semver::Version;
 use std::env;
@@ -33,6 +34,8 @@ enum CommandError {
     Install(#[from] InstallError),
     #[error(transparent)]
     Update(#[from] UpdateError),
+    #[error(transparent)]
+    Yank(#[from] YankError),
     #[error(transparent)]
     Play(#[from] PlayError),
     #[error(transparent)]
@@ -128,6 +131,19 @@ enum Commands {
         #[command(subcommand)]
         command: MimiumCommands,
     },
+    /// Withdraw a published version, so that no project newly selects it
+    Yank {
+        /// Package name
+        package_name: String,
+        /// Version to withdraw
+        version: Version,
+        /// Allow the version again
+        #[arg(long)]
+        undo: bool,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
     /// Manage the key that signs your packages
     Key {
         #[command(subcommand)]
@@ -158,6 +174,14 @@ enum KeyCommands {
     Remember,
     /// Remove the passphrase from the keychain of the operating system
     Forget,
+    /// Print a request for a name whose keys are lost, for the operator of the registry
+    RequestReset {
+        /// Package name
+        package_name: String,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -235,11 +259,21 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
         Commands::Mimium { command } => match command {
             MimiumCommands::Install { version } => handle_mimium_install(version).await?,
         },
+        Commands::Yank {
+            package_name,
+            version,
+            undo,
+            registry,
+        } => handle_yank(&package_name, &version, undo, registry.as_deref()).await?,
         Commands::Key { command } => match command {
             KeyCommands::New { no_passphrase } => handle_key_new(no_passphrase)?,
             KeyCommands::Show => handle_key_show()?,
             KeyCommands::Remember => handle_key_remember()?,
             KeyCommands::Forget => handle_key_forget()?,
+            KeyCommands::RequestReset {
+                package_name,
+                registry,
+            } => handle_request_reset(&package_name, registry.as_deref()).await?,
         },
     }
     Ok(ExitCode::SUCCESS)

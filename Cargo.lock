@@ -2553,6 +2553,8 @@ name = "migration"
 version = "0.1.0"
 dependencies = [
  "sea-orm-migration",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -2653,11 +2655,13 @@ dependencies = [
  "actix-web",
  "bytes",
  "chrono",
+ "clap",
  "ed25519-dalek",
  "futures-util",
  "migration",
  "mmmpm-common",
  "object_store",
+ "reqwest",
  "sea-orm",
  "semver",
  "serde",
@@ -3482,6 +3486,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
