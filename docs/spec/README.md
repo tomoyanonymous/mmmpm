@@ -30,7 +30,7 @@ This document collects API proposals, data formats, signatures, verification rul
 - Users write short names in `mmmpm.toml` and in mimium code. A name never contains the author key.
 - In mimium code, hyphens become underscores (`my-synth` is `my_synth`).
 - One project uses one package per name, because mimium separates packages by module name only.
-- In a registry, a name belongs to the first author who publishes it. A chain of signed name records lists the keys of the owner, and `mmmpm.lock` pins the owner. See [ADR-0005](../adr/0005-package-name-ownership.md).
+- In a registry, a name belongs to the first person who publishes it. A chain of signed name records lists the keys of the owner, and `mmmpm.lock` pins the owner. See [ADR-0005](../adr/0005-package-name-ownership.md).
 
 ### Git dependencies
 - A dependency is the package at the root of a repository: `{ git = "<url>", tag = "<tag>" }` or `{ git = "<url>", rev = "<commit>" }`. Exactly one of `tag` and `rev` is required, and `rev` is a full hash. Branches are not accepted, because they move by design.
@@ -148,7 +148,7 @@ Fields (draft):
 - `mimium_req?: ">=4.1"` (versions of mimium with which the package works)
 - `dependencies: [ { name, version_req } ]` (in the same registry)
 - `artifacts: [ { kind, digest, size, media_type, path?, target?, abi? } ]`, where `kind` is `"package"` for the archive of the package (exactly one), `"asset"` for a file beside it, or `"plugin"` for a native plugin ([ADR-0007](../adr/0007-native-plugins.md)). An asset has a `path` in the package, and a plugin has a `target` and an `abi`. The registry tells where to download a digest, so the location can change without a new signature.
-- `metadata: { title?, author, license, url? }`. Unknown fields are allowed here only, so more can follow, such as `bpm`.
+- `metadata: { title?, authors, license, samples_license?, url?, ai? }`. `authors` lists the names of the people and generative models that made the package. It has at least one name, and the order has no meaning. `samples_license` is the license of the samples, if it differs from `license`. `ai: { code?, samples? }` lists the generative models that wrote code or made samples; an empty list means none, and a missing field means that the authors do not say. See [ADR-0011](../adr/0011-credits.md). Unknown fields are allowed here only, so more can follow, such as `bpm`.
 
 The archive is a tar file compressed with gzip. Its paths are relative to the root of the package, which contains `mmmpm.toml`. Paths in the archive and of assets use `/`, stay inside of the package, contain only characters and names that every system allows ([Windows reserves some names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)), and differ by more than case. A file cannot have the path of a directory.
 

@@ -27,7 +27,7 @@ mmmpm-server confirm-key ed25519:...
 - `remove` and `reset-owner` ask before they change something. `--yes` answers the question where there is no terminal.
 - If `remove` could not delete all files, correct the cause and repeat it. It also names other releases that have the same files, which stay available.
 - A removal cannot be undone. If a content delivery network is in front of the storage, delete the files from its cache too.
-- Before `reset-owner`, find out by other means than the request that the person is the author. Compare the new key with them.
+- Before `reset-owner`, find out by other means than the request that the person is the one who registered the name. Compare the new key with them.
 
 ## Policy
 

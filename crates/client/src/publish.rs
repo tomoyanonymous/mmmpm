@@ -17,6 +17,7 @@ use mmmpm_common::release::{
     Artifact, ArtifactKind, Release, ReleaseDependency, ReleaseError, ReleaseMetadata,
     ReleaseVersion,
 };
+use mmmpm_common::types::AiUse;
 use mmmpm_common::{validate_package_name, Dependency, PackageManifest, PackageNameError};
 use semver::Version;
 use std::cmp::Ordering;
@@ -127,9 +128,11 @@ pub async fn handle_publish(registry: Option<&str>, dry_run: bool) -> Result<(),
         artifacts,
         metadata: ReleaseMetadata {
             title: manifest.title.clone(),
-            author: manifest.author.clone(),
+            authors: manifest.authors.clone(),
             license: manifest.license.clone(),
+            samples_license: manifest.samples_license.clone(),
             url: manifest.url.clone(),
+            ai: manifest.ai.clone(),
         },
     };
     draft.check_content()?;
@@ -418,6 +421,20 @@ fn uploads<'a>(artifacts: &[Artifact], sources: impl Iterator<Item = &'a Path>) 
         .collect()
 }
 
+/// Describe the declared use of AI, so that the author notices missing or mistyped fields.
+fn describe_ai_use(ai: Option<&AiUse>) -> String {
+    let describe = |kind: &str, models: Option<&Vec<String>>| match models {
+        None => format!("{kind} not declared"),
+        Some(models) if models.is_empty() => format!("{kind} without AI"),
+        Some(models) => format!("{kind} with {}", models.join(", ")),
+    };
+    [
+        describe("code", ai.and_then(|ai| ai.code.as_ref())),
+        describe("samples", ai.and_then(|ai| ai.samples.as_ref())),
+    ]
+    .join("; ")
+}
+
 fn print_summary(
     manifest: &PackageManifest,
     files: &PackageFiles,
@@ -425,6 +442,12 @@ fn print_summary(
     assets: &[Artifact],
 ) {
     println!("{} {}", manifest.name, manifest.version);
+    println!("Authors: {}", manifest.authors.join(", "));
+    println!("License: {}", manifest.license);
+    if let Some(license) = &manifest.samples_license {
+        println!("License of the samples: {license}");
+    }
+    println!("Use of AI: {}", describe_ai_use(manifest.ai.as_ref()));
     println!("Archive ({} bytes):", package.size);
     files
         .archive
@@ -437,8 +460,8 @@ fn print_summary(
             .zip(&files.assets)
             .for_each(|(asset, file)| println!("  {} ({} bytes)", file.path, asset.size));
     }
-    if manifest.author_email.is_some() {
-        println!("Note: 'author_email' in {MANIFEST_FILE} will be public");
+    if manifest.contact_email.is_some() {
+        println!("Note: 'contact_email' in {MANIFEST_FILE} will be public");
     }
 }
 
