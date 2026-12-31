@@ -58,6 +58,28 @@ pub fn create(path: &Path, passphrase: Option<&str>) -> Result<PublicKey, KeySto
     Ok(public_key)
 }
 
+/// Copy a key file with its passphrase to a new file.
+///
+/// A file with the same key can exist already, from an earlier attempt.
+pub fn copy(from: &Path, to: &Path) -> Result<(), KeyStoreError> {
+    let key = public_key(from)?;
+    let at = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| KeyStoreError::Io { path, source }
+    };
+    let content = fs::read(from).map_err(at(from))?;
+    match write_new(to, &content) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if public_key(to).is_ok_and(|existing| existing == key) {
+                Ok(())
+            } else {
+                Err(KeyStoreError::Exists(to.to_path_buf()))
+            }
+        }
+        written => written.map_err(at(to)),
+    }
+}
+
 /// Read the public key, which is not encrypted.
 pub fn public_key(path: &Path) -> Result<PublicKey, KeyStoreError> {
     read(path)?
@@ -173,6 +195,28 @@ mod tests {
         assert_eq!(public_key(&path).unwrap(), created);
         // No temporary file is left behind.
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_keeps_other_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        let created = create(&path("author"), Some("correct horse")).unwrap();
+        // Repeating the copy is fine.
+        copy(&path("author"), &path("copy")).unwrap();
+        copy(&path("author"), &path("copy")).unwrap();
+        let key = load::<KeyStoreError>(&path("copy"), || Ok("correct horse".to_string()));
+        assert_eq!(PublicKey::from(&key.unwrap()), created);
+
+        let other = create(&path("other"), None).unwrap();
+        assert!(matches!(
+            copy(&path("author"), &path("other")),
+            Err(KeyStoreError::Exists(_))
+        ));
+        assert_eq!(public_key(&path("other")).unwrap(), other);
+        // The new key replaces the old one like this, on every system.
+        fs::rename(path("other"), path("author")).unwrap();
+        assert_eq!(public_key(&path("author")).unwrap(), other);
     }
 
     #[test]

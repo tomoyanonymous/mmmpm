@@ -13,7 +13,7 @@ Store the key in `~/.mmmpm/keys/author`, in the private key format of OpenSSH.
 
 - The file is encrypted with a passphrase. Storing it unencrypted needs the explicit option `--no-passphrase`.
 - On Unix, only the user can read the file. On Windows, it has the permissions of the home directory.
-- mmmpm never overwrites a key.
+- mmmpm never overwrites a key without a copy. `mmmpm key rotate` first copies the old key to `author.old-<first digits of the key>`.
 - The keychain of the operating system can keep the passphrase, but never the key. `mmmpm key new` asks whether to use it, because other programs of the user may then get the passphrase. Without a keychain, mmmpm asks for the passphrase. `mmmpm key remember` and `mmmpm key forget` store and remove it later.
 - `MMMPM_KEY_FILE` and `MMMPM_KEY_PASSPHRASE` replace the path and the prompt.
 

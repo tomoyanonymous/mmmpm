@@ -12,6 +12,7 @@ pub mod install;
 pub mod key;
 pub mod mimium;
 pub mod mimium_install;
+pub mod owner;
 pub mod play;
 pub mod plugin;
 pub mod project;

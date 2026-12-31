@@ -253,6 +253,9 @@ Commands:
 - `mmmpm publish [--registry <url>] [--dry-run]`
 - `mmmpm yank <package-name> <version> [--undo] [--registry <url>]`
 - `mmmpm key new | show | remember | forget`
+- `mmmpm key list <package-name> [--registry <url>]`
+- `mmmpm key add | remove <package-name> <public-key> [--registry <url>]`
+- `mmmpm key rotate <package-name>... [--from <key-file>] [--no-passphrase] [--registry <url>]`
 - `mmmpm key request-reset <package-name> [--registry <url>]`
 - `add`, `install`, `update` and `play` accept `--allow-plugins`, which allows native plugins without a question
 

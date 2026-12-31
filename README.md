@@ -243,6 +243,31 @@ Both lines have to be above the first table, such as `[ai]` or `[dependencies]`.
 
 `add`, `install`, `update` and `play` compare `mimium` with the installed version, for the project and for all of its packages. From a registry, mmmpm selects the newest version of a package that works with your mimium. If there is none, or if the version in `mmmpm.lock` does not work, it stops. If mimium is not installed yet, `add`, `install` and `update` skip this check. Only packages with [native plugins](#native-plugins) need it to be installed first.
 
+#### Change the keys of a package
+Several keys can own a package. Each of them can publish, and can add and remove other keys:
+
+```bash
+mmmpm key list my-synth                   # keys that can publish the package
+mmmpm key add my-synth ed25519:...        # let another author publish it too
+mmmpm key remove my-synth ed25519:...     # take this right from another key
+```
+
+A second key of your own, kept in a safe place, also helps if you lose the first one.
+
+If someone else may have your key, replace it at once in all of your packages:
+
+```bash
+mmmpm key rotate my-synth my-delay
+```
+
+- This creates a new key and makes it your current one. mmmpm does not know which packages you have, so name all of them. The versions that you published stay valid.
+- The old key stays next to the new one, as `author.old-...`. For a package that you forgot, use `mmmpm key rotate my-reverb --from <file of the old key>`.
+- If the command is interrupted, repeat it. It continues with the same new key. If the registry refuses the change of a package, the others still get the new key, and mmmpm shows the command for the rest.
+- Afterwards, check the keys with `mmmpm key list`. Someone who had your key may have added another one, which stays until you remove it.
+- Whoever has the old key can also replace it before you. Then only the operator of the registry can [help](#withdraw-a-version).
+- `MMMPM_KEY_PASSPHRASE` is the passphrase of both the old and the new key. For a different one, enter it in the terminal.
+- The registry can ask you to agree to its policy with the new key when you publish the next time.
+
 ### Native plugins
 A package can contain a plugin for mimium that is written in Rust. This needs mimium 4.2.0 or newer.
 
@@ -316,7 +341,7 @@ The client comes first: local dependencies, `mmmpm play` and git dependencies (d
 - ADR-0004: Multi-registry resolution policy in client
 
 ## Open Questions
-- Multi-sig threshold support (2-of-3) and key rotation UX
+- Multi-sig threshold support (2-of-3)
 - User accounts and web UI
 - Payment service integration and license certificates
 - OCI adoption as transport layer

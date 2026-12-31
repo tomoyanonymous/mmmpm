@@ -41,6 +41,12 @@ The owner of a name is a chain of signed records, like the states of a label:
 - Later, the latest record has to be the pinned one or continue its chain. Anything else is an error.
 - The lock file also has the SHA-256 of the release payload, so an install from the lock file does not depend on the name records.
 
+### Commands
+
+- `mmmpm key add` and `mmmpm key remove` change the other keys of a name, signed by the current key of the author. They refuse to remove that key itself, so that a name does not lose its last key by mistake.
+- `mmmpm key rotate` replaces the key of the author in all packages that are given, with one record for each, signed by the old and the new key. The registry cannot list the packages of a key, so the author names them. Other keys of a package stay, with a warning, because a thief may have added one.
+- The new key becomes the current one only after all records are stored. Until then it is in a file of its own, so that repeating the command after an interruption continues with it. If the registry refuses some of the records, the new key still becomes the current one, because the other packages need it. The old key file is kept under another name, for packages that still belong to it.
+
 ### Lost keys
 
 If all keys of a name are lost, nobody can sign the next record. The registry operator can then publish a record with a new owner, marked with `reset`. Clients that pinned the earlier owner stop with an error that explains the reset, and continue only after the user accepts the new owner explicitly.
