@@ -9,7 +9,7 @@ use mmmpm_signer::keystore::{self, KeyStoreError};
 use std::cell::Cell;
 use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Environment variable with the path of the key file
@@ -40,23 +40,28 @@ pub enum KeyError {
 
 /// Create the key of the author.
 pub fn handle_key_new(no_passphrase: bool) -> Result<(), KeyError> {
-    let path = key_file()?;
+    let key = create_key(&key_file()?, no_passphrase)?;
+    println!("Public key: {}", PublicKey::from(&key));
+    println!("Keep a copy of this file and its passphrase in a safe place. Without them, you cannot publish new versions of your packages.");
+    Ok(())
+}
+
+/// Create a key in a new file.
+pub(crate) fn create_key(path: &Path, no_passphrase: bool) -> Result<SigningKey, KeyError> {
     if path.exists() {
-        return Err(KeyStoreError::Exists(path).into());
+        return Err(KeyStoreError::Exists(path.to_path_buf()).into());
     }
     let passphrase = if no_passphrase {
         None
     } else {
         Some(new_passphrase()?)
     };
-    let public_key = keystore::create(&path, passphrase.as_deref())?;
+    let public_key = keystore::create(path, passphrase.as_deref())?;
     println!("Created {}", path.display());
-    if let Some(passphrase) = passphrase.filter(|_| can_ask()) {
-        offer_keychain(&public_key, &passphrase)?;
+    if let Some(passphrase) = passphrase.as_deref().filter(|_| can_ask()) {
+        offer_keychain(&public_key, passphrase)?;
     }
-    println!("Public key: {public_key}");
-    println!("Keep a copy of this file and its passphrase in a safe place. Without them, you cannot publish new versions of your packages.");
-    Ok(())
+    keystore::load(path, || Ok(passphrase.unwrap_or_default()))
 }
 
 /// Print the public key of the author.
@@ -72,7 +77,7 @@ pub fn handle_key_remember() -> Result<(), KeyError> {
     let used = Cell::new(None);
     // The passphrase is only stored after it opened the key.
     keystore::load(&path, || {
-        let passphrase = given_passphrase()?;
+        let passphrase = given_passphrase(&path)?;
         used.set(Some(passphrase.clone()));
         Ok::<_, KeyError>(passphrase)
     })?;
@@ -91,20 +96,29 @@ pub fn handle_key_forget() -> Result<(), KeyError> {
 
 /// Public key of the author.
 pub fn author_public_key() -> Result<PublicKey, KeyError> {
-    keystore::public_key(&key_file()?).map_err(|error| match error {
+    public_key(&key_file()?)
+}
+
+/// Public key in a key file.
+pub(crate) fn public_key(path: &Path) -> Result<PublicKey, KeyError> {
+    keystore::public_key(path).map_err(|error| match error {
         KeyStoreError::Missing(_) => KeyError::NoKey(error),
         other => other.into(),
     })
 }
 
 /// Key of the author for signing.
+pub fn author_signing_key() -> Result<SigningKey, KeyError> {
+    signing_key(&key_file()?)
+}
+
+/// Key for signing in a key file.
 ///
 /// The passphrase comes from the environment, the keychain, or the terminal.
-pub fn author_signing_key() -> Result<SigningKey, KeyError> {
-    let path = key_file()?;
-    let public_key = author_public_key()?;
+pub(crate) fn signing_key(path: &Path) -> Result<SigningKey, KeyError> {
+    let public_key = public_key(path)?;
     let from_keychain = Cell::new(false);
-    let key = keystore::load(&path, || {
+    let key = keystore::load(path, || {
         if env::var_os(KEY_PASSPHRASE_ENV).is_none() {
             // Without a usable keychain, the author can still enter the passphrase.
             if let Ok(Some(passphrase)) = keychain::get(&public_key) {
@@ -112,22 +126,23 @@ pub fn author_signing_key() -> Result<SigningKey, KeyError> {
                 return Ok(passphrase);
             }
         }
-        given_passphrase()
+        given_passphrase(path)
     });
     match key {
         // The passphrase was changed after the keychain stored it.
         Err(KeyError::KeyStore(KeyStoreError::WrongPassphrase(_))) if from_keychain.get() => {
             eprintln!("The passphrase in the keychain is out of date. Update it with 'mmmpm key remember'");
-            keystore::load(&path, given_passphrase)
+            keystore::load(path, || given_passphrase(path))
         }
         key => key,
     }
 }
 
 /// Passphrase of an existing key from the environment or the terminal
-fn given_passphrase() -> Result<String, KeyError> {
+fn given_passphrase(path: &Path) -> Result<String, KeyError> {
     env::var(KEY_PASSPHRASE_ENV).or_else(|_| {
-        rpassword::prompt_password("Passphrase of your key: ").map_err(KeyError::Prompt)
+        rpassword::prompt_password(format!("Passphrase of {}: ", path.display()))
+            .map_err(KeyError::Prompt)
     })
 }
 
@@ -151,7 +166,8 @@ fn offer_keychain(public_key: &PublicKey, passphrase: &str) -> Result<(), KeyErr
     Ok(())
 }
 
-fn key_file() -> Result<PathBuf, KeyError> {
+/// File with the current key of the author.
+pub(crate) fn key_file() -> Result<PathBuf, KeyError> {
     env::var_os(KEY_FILE_ENV)
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".mmmpm").join("keys").join("author")))

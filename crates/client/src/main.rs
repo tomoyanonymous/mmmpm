@@ -11,10 +11,14 @@ use mmmpm_client::key::{
 use mmmpm_client::mimium_install::{
     handle_mimium_install, is_mimium_proxy, run_mimium_proxy, MimiumInstallError,
 };
+use mmmpm_client::owner::{
+    handle_key_add, handle_key_list, handle_key_remove, handle_key_rotate, OwnerError,
+};
 use mmmpm_client::play::{handle_play, PlayError};
 use mmmpm_client::publish::{handle_publish, PublishError};
 use mmmpm_client::update::{handle_update, UpdateError};
 use mmmpm_client::yank::{handle_request_reset, handle_yank, YankError};
+use mmmpm_common::crypto::PublicKey;
 use mmmpm_common::{GitDependency, GitReferenceError};
 use semver::Version;
 use std::env;
@@ -42,6 +46,8 @@ enum CommandError {
     MimiumInstall(#[from] MimiumInstallError),
     #[error(transparent)]
     Key(#[from] KeyError),
+    #[error(transparent)]
+    Owner(#[from] OwnerError),
     #[error(transparent)]
     Publish(#[from] PublishError),
     #[error(transparent)]
@@ -174,6 +180,49 @@ enum KeyCommands {
     Remember,
     /// Remove the passphrase from the keychain of the operating system
     Forget,
+    /// Print the keys that can publish a package
+    List {
+        /// Package name
+        package_name: String,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
+    /// Let another key publish a package too, for example the one of another author
+    Add {
+        /// Package name
+        package_name: String,
+        /// Public key, as printed by 'mmmpm key show'
+        key: PublicKey,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
+    /// Remove a key of another person or computer from a package
+    Remove {
+        /// Package name
+        package_name: String,
+        /// Public key, as printed by 'mmmpm key list'
+        key: PublicKey,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
+    /// Replace your key by a new one
+    Rotate {
+        /// Names of all packages that belong to the key
+        #[arg(required = true)]
+        package_names: Vec<String>,
+        /// Replace the key in this file by your current key, instead of creating a new one
+        #[arg(long, value_name = "FILE", conflicts_with = "no_passphrase")]
+        from: Option<PathBuf>,
+        /// Store the new key unencrypted
+        #[arg(long)]
+        no_passphrase: bool,
+        /// Registry URL
+        #[arg(short, long)]
+        registry: Option<String>,
+    },
     /// Print a request for a name whose keys are lost, for the operator of the registry
     RequestReset {
         /// Package name
@@ -270,6 +319,34 @@ async fn run(command: Commands) -> Result<ExitCode, CommandError> {
             KeyCommands::Show => handle_key_show()?,
             KeyCommands::Remember => handle_key_remember()?,
             KeyCommands::Forget => handle_key_forget()?,
+            KeyCommands::List {
+                package_name,
+                registry,
+            } => handle_key_list(&package_name, registry.as_deref()).await?,
+            KeyCommands::Add {
+                package_name,
+                key,
+                registry,
+            } => handle_key_add(&package_name, &key, registry.as_deref()).await?,
+            KeyCommands::Remove {
+                package_name,
+                key,
+                registry,
+            } => handle_key_remove(&package_name, &key, registry.as_deref()).await?,
+            KeyCommands::Rotate {
+                package_names,
+                from,
+                no_passphrase,
+                registry,
+            } => {
+                handle_key_rotate(
+                    &package_names,
+                    from.as_deref(),
+                    no_passphrase,
+                    registry.as_deref(),
+                )
+                .await?
+            }
             KeyCommands::RequestReset {
                 package_name,
                 registry,
